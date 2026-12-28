@@ -59,6 +59,11 @@ let damage = 0;
 let plants = 0;
 let defuses = 0;
 let explosions = 0;
+let firstContactSeconds = 0;
+let plantSeconds = 0;
+let timeouts = 0;
+let tWins = 0;
+let trades = 0;
 let checksum = 2166136261;
 for (let index = 0; index < rounds; index += 1) {
   const { summary } = simulate(index);
@@ -66,6 +71,11 @@ for (let index = 0; index < rounds; index += 1) {
     kills += player.kills;
     damage += player.damage;
   }
+  firstContactSeconds += summary.timeline.find((e) => e.kind === "kill")?.elapsed ?? 0;
+  plantSeconds += summary.plantedAt ?? 0;
+  timeouts += Number(summary.reason === "time");
+  tWins += Number(summary.winnerSide === "T");
+  trades += summary.timeline.filter((e) => e.traded).length;
   plants += Number(summary.bombPlanted);
   defuses += Number(summary.reason === "defuse");
   explosions += Number(summary.reason === "bomb exploded");
@@ -84,11 +94,14 @@ for (let index = 0; index < matches; index += 1) {
 const matchMs = performance.now() - matchStart;
 console.log(JSON.stringify({
   engine: "current", seed, node: process.version,
-  comparison: "Unavailable: the historical fixture is a marker-dependent reverse patch, not an archived original; no baseline comparison was run.",
+  comparison: "Single build. Run with the same seed and inputs on both revisions for comparison.",
   standaloneRounds: {
     count: rounds, elapsedMs: Number(roundMs.toFixed(2)),
     roundsPerSecond: Number((rounds * 1000 / roundMs).toFixed(2)),
     kills, actualHpDamage: damage, plants, defuses, explosions,
+    tWins, trades, timeouts,
+    meanFirstKillSeconds: Number((firstContactSeconds / rounds).toFixed(2)),
+    meanPlantSeconds: plants ? Number((plantSeconds / plants).toFixed(2)) : null,
     checksum: checksum.toString(16),
   },
   fullMatches: { count: matches, rounds: totalMatchRounds, elapsedMs: Number(matchMs.toFixed(2)) },

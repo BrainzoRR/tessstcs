@@ -1,3 +1,7 @@
+import { assignLanes, tempo } from "./tempo.js";
+import { playBattle } from "./battle.js";
+import { planBuy, heroBuyer, reserveDrops, recoverWeapons, forecastBuy, prepareMind, settleMind } from "./teamModel.js";
+import { duelStrength, duelOdds } from "./duel.js";
 import { createRandomState, hasRandomState, random, withRandomState } from "./simulationRandom.js";
 
 export const STORAGE_KEY = "cs2sim_state_v1";
@@ -137,17 +141,17 @@ export const MAP_CONFIGS = {
 
 export const MAP_ZONES = {
   Mirage: {
-    A: ["A ramp", "palace", "ticket", "jungle"],
-    B: ["apartments", "bench", "market", "van"],
+    A: ["A ramp", "palace", "ticket", "jungle", "A site"],
+    B: ["apartments", "bench", "market", "van", "B site"],
     Mid: ["top mid", "window", "connector", "catwalk"],
   },
   Inferno: {
     A: ["short", "library", "pit", "site"],
-    B: ["banana", "coffins", "new box", "dark"],
+    B: ["banana", "coffins", "new box", "dark", "site"],
     Mid: ["mid", "arch", "boiler", "lane"],
   },
   Nuke: {
-    A: ["outside", "mini", "hut", "heaven"],
+    A: ["outside", "mini", "hut", "heaven", "site"],
     B: ["ramp", "fork", "decon", "site"],
     Mid: ["outside", "garage", "secret", "lobby"],
   },
@@ -163,7 +167,7 @@ export const MAP_ZONES = {
   },
   Ancient: {
     A: ["A main", "donut", "temple", "site"],
-    B: ["cave", "lane", "back site", "ramp"],
+    B: ["cave", "lane", "back site", "ramp", "site"],
     Mid: ["mid", "donut", "red room", "boost"],
   },
   Anubis: {
@@ -178,565 +182,8 @@ export const MAP_ZONES = {
   },
 };
 
-const MAP_ROUTE_PRESETS = {
-  Mirage: {
-    A: {
-      entry: ["A ramp", "palace"],
-      hold: ["ticket", "jungle"],
-      support: ["connector", "top mid"],
-      retake: ["ticket", "jungle", "connector"],
-      postPlant: ["A ramp", "palace", "jungle"],
-    },
-    B: {
-      entry: ["apartments", "bench"],
-      hold: ["market", "van"],
-      support: ["catwalk", "window"],
-      retake: ["market", "van", "catwalk"],
-      postPlant: ["apartments", "bench", "van"],
-    },
-    Mid: { entry: ["top mid"], hold: ["window", "connector", "catwalk"], support: ["top mid"] },
-    lurk: ["window", "connector", "apartments"],
-  },
-  Inferno: {
-    A: {
-      entry: ["lane", "boiler", "short"],
-      hold: ["site", "pit", "library"],
-      support: ["arch", "mid"],
-      retake: ["library", "short", "pit", "site"],
-      postPlant: ["pit", "short", "site", "library"],
-    },
-    B: {
-      entry: ["banana"],
-      hold: ["new box", "dark", "coffins"],
-      support: ["arch", "mid"],
-      retake: ["coffins", "dark", "banana"],
-      postPlant: ["banana", "new box", "dark"],
-    },
-    Mid: { entry: ["mid"], hold: ["boiler", "arch"], support: ["banana", "short"] },
-    lurk: ["boiler", "arch", "banana"],
-  },
-  Nuke: {
-    A: {
-      entry: ["lobby", "mini", "hut"],
-      hold: ["heaven", "outside"],
-      support: ["garage"],
-      retake: ["mini", "hut", "heaven"],
-      postPlant: ["outside", "hut", "mini"],
-    },
-    B: {
-      entry: ["ramp", "secret", "fork"],
-      hold: ["fork", "decon", "site"],
-      support: ["lobby"],
-      retake: ["decon", "fork", "site"],
-      postPlant: ["ramp", "site", "decon", "secret"],
-    },
-    Mid: { entry: ["outside", "garage"], hold: ["secret", "lobby"], support: ["mini"] },
-    lurk: ["outside", "garage", "secret"],
-  },
-  Dust: {
-    A: {
-      entry: ["long", "catwalk", "short"],
-      hold: ["A site"],
-      support: ["top mid", "xbox"],
-      retake: ["short", "catwalk", "A site"],
-      postPlant: ["long", "catwalk", "A site"],
-    },
-    B: {
-      entry: ["tunnels", "door"],
-      hold: ["B site", "window"],
-      support: ["lower tunnels"],
-      retake: ["door", "window", "B site"],
-      postPlant: ["tunnels", "window", "B site"],
-    },
-    Mid: { entry: ["top mid", "mid"], hold: ["xbox", "catwalk", "lower tunnels"], support: ["door"] },
-    lurk: ["xbox", "lower tunnels", "catwalk"],
-  },
-  Overpass: {
-    A: {
-      entry: ["long", "bathrooms"],
-      hold: ["truck", "site"],
-      support: ["connector", "fountain"],
-      retake: ["truck", "site", "bathrooms"],
-      postPlant: ["long", "bathrooms", "site"],
-    },
-    B: {
-      entry: ["monster", "short"],
-      hold: ["pillar", "site"],
-      support: ["connector"],
-      retake: ["short", "pillar", "site"],
-      postPlant: ["monster", "pillar", "site"],
-    },
-    Mid: { entry: ["party", "fountain"], hold: ["connector", "short"], support: ["bathrooms"] },
-    lurk: ["connector", "party", "bathrooms"],
-  },
-  Ancient: {
-    A: {
-      entry: ["A main", "ramp", "donut"],
-      hold: ["site", "temple"],
-      support: ["mid"],
-      retake: ["donut", "temple", "site"],
-      postPlant: ["A main", "donut", "site"],
-    },
-    B: {
-      entry: ["cave", "lane"],
-      hold: ["back site", "ramp"],
-      support: ["mid"],
-      retake: ["ramp", "back site", "lane"],
-      postPlant: ["cave", "lane", "back site"],
-    },
-    Mid: { entry: ["mid", "red room"], hold: ["boost", "donut"], support: ["A main"] },
-    lurk: ["red room", "donut", "mid"],
-  },
-  Anubis: {
-    A: {
-      entry: ["A main", "bridge", "heaven"],
-      hold: ["site"],
-      support: ["connector", "top mid"],
-      retake: ["bridge", "heaven", "site"],
-      postPlant: ["A main", "bridge", "site"],
-    },
-    B: {
-      entry: ["canal", "bridge", "pillar"],
-      hold: ["site"],
-      support: ["water"],
-      retake: ["bridge", "pillar", "site"],
-      postPlant: ["canal", "pillar", "site"],
-    },
-    Mid: { entry: ["top mid", "mid"], hold: ["connector", "water"], support: ["bridge"] },
-    lurk: ["connector", "water", "bridge"],
-  },
-  Cache: {
-    A: {
-      entry: ["A main", "squeaky"],
-      hold: ["quad", "highway", "site"],
-      support: ["mid", "highway"],
-      retake: ["highway", "squeaky", "site"],
-      postPlant: ["A main", "quad", "site"],
-    },
-    B: {
-      entry: ["B halls", "checkers"],
-      hold: ["toxic", "site"],
-      support: ["z-connector", "vents"],
-      retake: ["z-connector", "B halls", "site"],
-      postPlant: ["B halls", "checkers", "toxic"],
-    },
-    Mid: {
-      entry: ["mid"],
-      hold: ["vents", "z-connector", "highway"],
-      support: ["mid", "vents"],
-    },
-    lurk: ["vents", "z-connector", "highway"],
-  },
-};
-
-const DEFAULT_PHASE_WINDOWS = {
-  early: [12, 34],
-  utility: [14, 55],
-  mid: [22, 62],
-  site: [38, 88],
-  retake: [55, 115],
-  lurk: [18, 72],
-};
-
-const ZONE_TIME_WINDOWS = {
-  Mirage: {
-    apartments: [12, 42],
-    bench: [40, 115],
-    market: [46, 115],
-    van: [45, 115],
-    "top mid": [12, 36],
-    window: [14, 44],
-    connector: [18, 70],
-    catwalk: [18, 60],
-    "a ramp": [18, 55],
-    palace: [24, 60],
-    ticket: [42, 115],
-    jungle: [38, 115],
-  },
-  Inferno: {
-    mid: [12, 38],
-    boiler: [18, 46],
-    lane: [26, 56],
-    short: [34, 75],
-    arch: [38, 85],
-    library: [52, 115],
-    pit: [48, 115],
-    banana: [14, 62],
-    coffins: [48, 115],
-    "new box": [44, 115],
-    dark: [44, 115],
-  },
-  Nuke: {
-    lobby: [10, 34],
-    main: [12, 36],
-    outside: [14, 52],
-    garage: [16, 48],
-    mini: [26, 62],
-    hut: [28, 68],
-    heaven: [40, 115],
-    ramp: [22, 58],
-    secret: [30, 72],
-    fork: [38, 115],
-    decon: [44, 115],
-    site: [42, 115],
-  },
-  Dust: {
-    "top mid": [12, 30],
-    mid: [14, 36],
-    xbox: [16, 40],
-    catwalk: [18, 52],
-    "lower tunnels": [16, 40],
-    tunnels: [12, 38],
-    door: [36, 90],
-    window: [38, 95],
-    long: [24, 62],
-    short: [24, 62],
-    "a site": [42, 115],
-    "b site": [40, 115],
-  },
-  Overpass: {
-    party: [12, 36],
-    fountain: [14, 42],
-    connector: [20, 60],
-    bathrooms: [18, 50],
-    long: [24, 64],
-    monster: [18, 52],
-    short: [24, 60],
-    pillar: [44, 115],
-    truck: [44, 115],
-  },
-  Ancient: {
-    "a main": [18, 52],
-    cave: [16, 50],
-    lane: [22, 58],
-    donut: [22, 62],
-    mid: [14, 44],
-    "red room": [18, 46],
-    temple: [46, 115],
-    "back site": [42, 115],
-    ramp: [38, 115],
-  },
-  Anubis: {
-    "top mid": [12, 40],
-    mid: [16, 46],
-    connector: [22, 62],
-    water: [26, 70],
-    "a main": [22, 56],
-    canal: [20, 54],
-    bridge: [26, 70],
-    pillar: [42, 115],
-    heaven: [40, 115],
-  },
-  Cache: {
-    // Timings (seconds into the round) when each zone is realistically contested.
-    // A main is the long default — early presence + late post-plant holds.
-    // Squeaky opens slightly later (doorbang timing). Mid is fast (vents control).
-    // B halls is a late execute lane. Vents/z-connector are lurk timings.
-    "a main": [14, 58],
-    squeaky: [20, 64],
-    mid: [12, 44],
-    vents: [24, 78],
-    highway: [30, 90],
-    "z-connector": [32, 95],
-    checkers: [40, 110],
-    "b halls": [26, 72],
-    quad: [42, 115],
-    toxic: [44, 115],
-    site: [44, 115],
-  },
-};
-
-const TIGHT_ZONE_TOKENS = [
-  "dark",
-  "coffins",
-  "pit",
-  "library",
-  "window",
-  "van",
-  "ticket",
-  "bench",
-  "pillar",
-  "truck",
-  "temple",
-  "heaven",
-  "boiler",
-  "door",
-  "decon",
-  "secret",
-  "new box",
-  "quad",
-  "boost",
-  "market",
-  "xbox",
-  "garage",
-  "mini",
-  "hut",
-  "fork",
-  // Cache tight zones
-  "squeaky",
-  "quad",
-  "toxic",
-  "checkers",
-  "vents",
-  "highway",
-  "z-connector",
-];
-
-const LARGE_ZONE_TOKENS = [
-  "site",
-  "mid",
-  "banana",
-  "long",
-  "top mid",
-  "outside",
-  "water",
-  "ramp",
-  "apartments",
-  "connector",
-  "party",
-  "lane",
-  "cave",
-  "canal",
-  "bridge",
-  "monster",
-  "catwalk",
-  "tunnels",
-  // Cache large zones
-  "A main",
-  "B halls",
-];
-
-function uniqueZones(zones) {
-  return [...new Set(zones.filter(Boolean))];
-}
-
-function normalizeZoneName(zone) {
-  return typeof zone === "string" ? zone.trim().toLowerCase() : "";
-}
-
-function getZoneCapacity(zone) {
-  const normalizedZone = normalizeZoneName(zone);
-
-  if (TIGHT_ZONE_TOKENS.some((token) => normalizedZone.includes(token))) {
-    return 1;
-  }
-
-  if (LARGE_ZONE_TOKENS.some((token) => normalizedZone.includes(token))) {
-    return 3;
-  }
-
-  return 2;
-}
-
-function getPhaseTimeWindow(mapName, zone, phase) {
-  const normalizedZone = normalizeZoneName(zone);
-  const override = ZONE_TIME_WINDOWS[mapName]?.[normalizedZone];
-  if (override) {
-    return override;
-  }
-
-  return DEFAULT_PHASE_WINDOWS[phase] ?? [12, 115];
-}
-
-function zoneAllowedAtTime(mapName, zone, phase, elapsed) {
-  const [minElapsed, maxElapsed] = getPhaseTimeWindow(mapName, zone, phase);
-  return elapsed >= minElapsed && elapsed <= maxElapsed;
-}
-
-function buildVictimZonePool(mapName, site, phase, victimSide) {
-  const presets = MAP_ROUTE_PRESETS[mapName];
-  const target = presets?.[site];
-  const mid = presets?.Mid;
-  const fallbackMid = MAP_ZONES[mapName]?.Mid ?? ["mid"];
-
-  if (!presets || !target || !mid) {
-    return MAP_ZONES[mapName]?.[site] ?? fallbackMid;
-  }
-
-  if (site === "Mid") {
-    if (phase === "lurk") {
-      return victimSide === "CT"
-        ? uniqueZones([...(presets.lurk ?? []), ...mid.hold])
-        : uniqueZones([...mid.entry, ...mid.support]);
-    }
-
-    if (phase === "retake") {
-      return victimSide === "CT" ? uniqueZones(mid.hold) : uniqueZones(mid.entry);
-    }
-
-    return victimSide === "CT"
-      ? uniqueZones([...mid.hold, ...mid.support])
-      : uniqueZones([...mid.entry, ...mid.support.slice(0, 1)]);
-  }
-
-  if (phase === "early") {
-    return victimSide === "CT"
-      ? uniqueZones([...mid.hold.slice(0, 1), ...target.hold.slice(0, 1), ...target.support.slice(0, 1)])
-      : uniqueZones([...mid.entry, ...target.entry.slice(0, 1)]);
-  }
-
-  if (phase === "utility") {
-    return victimSide === "CT"
-      ? uniqueZones([...target.hold.slice(0, 1), ...target.support])
-      : uniqueZones([...target.entry, ...mid.entry.slice(0, 1)]);
-  }
-
-  if (phase === "mid") {
-    return victimSide === "CT"
-      ? uniqueZones([...mid.hold, ...target.hold.slice(0, 1), ...target.support])
-      : uniqueZones([...target.entry, ...mid.entry, ...target.support.slice(0, 1)]);
-  }
-
-  if (phase === "site") {
-    return victimSide === "CT"
-      ? uniqueZones([...target.hold, ...target.support])
-      : uniqueZones([...target.entry, ...target.support.slice(0, 1)]);
-  }
-
-  if (phase === "retake") {
-    return victimSide === "CT"
-      ? uniqueZones(target.retake ?? [...target.hold, ...target.support])
-      : uniqueZones(target.postPlant ?? [...target.entry, ...target.hold.slice(0, 1)]);
-  }
-
-  if (phase === "lurk") {
-    return victimSide === "CT"
-      ? uniqueZones([...(presets.lurk ?? []), ...mid.hold.slice(0, 1)])
-      : uniqueZones([...mid.entry, ...target.entry.slice(0, 1)]);
-  }
-
-  return MAP_ZONES[mapName]?.[site] ?? fallbackMid;
-}
-
 function oppositeSite(site) {
   return site === "A" ? "B" : "A";
-}
-
-function getZoneBuckets(mapName, site) {
-  const zones = MAP_ZONES[mapName]?.[site] ?? [];
-  if (site === "Mid") {
-    return {
-      entries: zones.slice(0, 2),
-      pivots: zones.slice(2),
-      all: zones,
-    };
-  }
-
-  return {
-    entries: zones.slice(0, 2),
-    anchors: zones.slice(2),
-    all: zones,
-  };
-}
-
-function buildRoundZonePlan(mapName, strategy, plantSite) {
-  const presets = MAP_ROUTE_PRESETS[mapName];
-  if (presets) {
-    const target = presets[plantSite];
-    const opposite = presets[oppositeSite(plantSite)];
-    const mid = presets.Mid;
-    const fake = strategy.id === "fake" ? presets[strategy.site] : target;
-    if (target && opposite && mid) {
-      const targetRetake = uniqueZones(target.retake ?? [...target.hold, ...target.support]);
-      const targetPostPlant = uniqueZones(target.postPlant ?? [...target.hold, ...target.support]);
-      if (strategy.id === "split") {
-        return {
-          early: uniqueZones([...mid.entry, ...mid.hold, ...target.entry.slice(0, 1)]),
-          utility: uniqueZones([...mid.hold, ...target.entry, ...target.support]),
-          mid: uniqueZones([...mid.hold, ...target.support]),
-          hit: uniqueZones([...target.entry, ...target.hold, ...target.support, ...mid.hold.slice(0, 1)]),
-          retake: uniqueZones([...targetRetake, ...mid.hold]),
-          postPlant: uniqueZones([...targetPostPlant, ...mid.hold.slice(0, 1)]),
-          lurk: uniqueZones([...(presets.lurk ?? []), ...opposite.entry.slice(0, 1)]),
-        };
-      }
-
-      if (strategy.id === "midControl") {
-        return {
-          early: uniqueZones([...mid.entry, ...mid.hold]),
-          utility: uniqueZones([...mid.hold, ...target.entry.slice(0, 1)]),
-          mid: uniqueZones([...mid.hold, ...mid.support]),
-          hit: uniqueZones([...target.support, ...target.entry, ...target.hold]),
-          retake: uniqueZones([...targetRetake, ...mid.hold.slice(0, 1)]),
-          postPlant: targetPostPlant,
-          lurk: uniqueZones([...(presets.lurk ?? []), ...opposite.entry.slice(0, 1)]),
-        };
-      }
-
-      if (strategy.id === "fake") {
-        return {
-          early: uniqueZones([...fake.entry, ...mid.entry]),
-          utility: uniqueZones([...fake.entry, ...fake.support, ...mid.hold]),
-          mid: uniqueZones([...mid.hold, ...mid.support]),
-          hit: uniqueZones([...target.entry, ...target.hold, ...target.support]),
-          retake: uniqueZones([...targetRetake, ...mid.hold.slice(0, 1)]),
-          postPlant: targetPostPlant,
-          lurk: uniqueZones([...(presets.lurk ?? []), ...fake.entry.slice(0, 1)]),
-        };
-      }
-
-      return {
-        early: uniqueZones([...mid.entry, ...target.entry.slice(0, 1)]),
-        utility: uniqueZones([...target.entry, ...target.support]),
-        mid: uniqueZones([...mid.hold, ...target.support]),
-        hit: uniqueZones([...target.entry, ...target.hold, ...target.support]),
-        retake: uniqueZones([...targetRetake, ...mid.hold.slice(0, 1)]),
-        postPlant: targetPostPlant,
-        lurk: uniqueZones([...(presets.lurk ?? []), ...opposite.entry.slice(0, 1)]),
-      };
-    }
-  }
-
-  const target = getZoneBuckets(mapName, plantSite);
-  const opposite = getZoneBuckets(mapName, oppositeSite(plantSite));
-  const mid = getZoneBuckets(mapName, "Mid");
-  const fakeSite = strategy.id === "fake" ? getZoneBuckets(mapName, strategy.site) : target;
-
-  if (strategy.id === "split") {
-    return {
-      early: uniqueZones([...mid.entries, ...target.entries]),
-      utility: uniqueZones([...mid.pivots, ...target.entries]),
-      mid: uniqueZones([...mid.all, ...target.entries]),
-      hit: uniqueZones([...target.entries, ...mid.pivots, ...target.anchors]),
-      retake: uniqueZones([...target.anchors, ...mid.all]),
-      postPlant: uniqueZones([...target.anchors, ...mid.pivots]),
-      lurk: uniqueZones([...opposite.entries, ...mid.pivots]),
-    };
-  }
-
-  if (strategy.id === "midControl") {
-    return {
-      early: uniqueZones([...mid.entries, ...mid.pivots]),
-      utility: uniqueZones(mid.all),
-      mid: uniqueZones(mid.all),
-      hit: uniqueZones([...target.entries, ...target.anchors]),
-      retake: uniqueZones([...target.anchors, ...mid.pivots]),
-      postPlant: uniqueZones([...target.anchors, ...target.entries.slice(0, 1)]),
-      lurk: uniqueZones([...mid.pivots, ...opposite.entries]),
-    };
-  }
-
-  if (strategy.id === "fake") {
-    return {
-      early: uniqueZones([...fakeSite.entries, ...mid.entries]),
-      utility: uniqueZones([...fakeSite.entries, ...mid.pivots]),
-      mid: uniqueZones(mid.all),
-      hit: uniqueZones([...target.entries, ...target.anchors]),
-      retake: uniqueZones([...target.anchors, ...target.entries]),
-      postPlant: uniqueZones([...target.anchors, ...target.entries.slice(0, 1)]),
-      lurk: uniqueZones([...mid.pivots, ...fakeSite.entries]),
-    };
-  }
-
-  return {
-    early: uniqueZones([...mid.entries, ...target.entries.slice(0, 1)]),
-    utility: uniqueZones([...target.entries, ...target.anchors.slice(0, 1)]),
-    mid: uniqueZones([...mid.pivots, ...target.entries]),
-    hit: uniqueZones([...target.entries, ...target.anchors]),
-    retake: uniqueZones([...target.anchors, ...target.entries.slice(1), ...mid.pivots]),
-    postPlant: uniqueZones([...target.anchors, ...target.entries.slice(0, 1)]),
-    lurk: uniqueZones([...mid.pivots, ...opposite.entries.slice(0, 1)]),
-  };
 }
 
 const LOSS_BONUSES = [1400, 1900, 2400, 2900, 3400];
@@ -1057,14 +504,6 @@ const WEAPON_CATALOG = {
     tier: 7,
     quality: 1.16,
   },
-};
-
-const ROLE_ORDER = {
-  "Entry Fragger": 0,
-  AWPer: 1,
-  Lurker: 2,
-  Support: 3,
-  IGL: 4,
 };
 
 function sideDefaultWeapon(side) {
@@ -1898,10 +1337,19 @@ function chooseVetoMap(team, opponent, availableMaps, action, stepNumber) {
   );
 }
 
-export function simulateVeto(teamAInput, teamBInput, format) {
+export function simulateVeto(teamAInput, teamBInput, format, settings = {}) {
   const teamA = normalizeTeam(teamAInput);
   const teamB = normalizeTeam(teamBInput);
-  const availableMaps = [...MAP_POOL];
+  const fixed = format === "BO1" && [...MAP_POOL,...RESERVE_MAPS].includes(settings.singleMap);
+  // Carry the replaced slot's veto priority into the temporary pool. Team
+  // profiles are normalized copies, never rewrite saved map preferences.
+  if (!fixed && MAP_POOL.includes(settings.reserveFor)) {
+    for (const profile of [teamA,teamB,teamA.coach,teamB.coach]) {
+      profile.preferredMaps = profile.preferredMaps.map(m=>m===settings.reserveFor?"Overpass":m);
+    }
+  }
+  const availableMaps = fixed ? [settings.singleMap] :
+    MAP_POOL.map(m=>m===settings.reserveFor ? "Overpass" : m);
   const steps = [];
   let stepNumber = 0;
 
@@ -1937,7 +1385,7 @@ export function simulateVeto(teamAInput, teamBInput, format) {
     });
   };
 
-  if (format === "BO1") {
+  if (!fixed && format === "BO1") {
     ban("teamA", teamA);
     ban("teamB", teamB);
     ban("teamA", teamA);
@@ -1951,7 +1399,7 @@ export function simulateVeto(teamAInput, teamBInput, format) {
     ban("teamB", teamB);
     pickMap("teamA", teamA);
     pickMap("teamB", teamB);
-  } else {
+  } else if (!fixed) {
     ban("teamA", teamA);
     ban("teamB", teamB);
     pickMap("teamA", teamA);
@@ -2025,6 +1473,7 @@ function createTeamMapState(teamInput, side) {
     side,
     team,
     lossStreak: 0,
+    lossLevel: 1,
     recentResults: [],
     moraleBoost: 0,
     upsetBoost: 0,
@@ -2045,7 +1494,7 @@ function createTeamMapState(teamInput, side) {
 function ensureMapForm(teamState) {
   if (!Number.isFinite(teamState.mapForm)) {
     const consistency = average(teamState.players.map((player) => player.consistency));
-    teamState.mapForm = 1 + rand(-1, 1) * (1 - consistency / 100) * 0.18;
+    teamState.mapForm = 1 + rand(-1, 1) * (1 - consistency / 100) * 0.34;
   }
   for (const player of teamState.players) {
     if (!Number.isFinite(player.mapForm)) {
@@ -2137,7 +1586,7 @@ export function createMatchFromSetup(teamAInput, teamBInput, settings = {}) {
   const result = withRandomState(rng, () => {
   const teamA = normalizeTeam(teamAInput);
   const teamB = normalizeTeam(teamBInput);
-  const veto = simulateVeto(teamA, teamB, settings.format ?? "BO3");
+  const veto = simulateVeto(teamA, teamB, settings.format ?? "BO3",settings);
   const tournament = {
     name: settings.tournamentName?.trim() || "Custom Event",
     stage: settings.stage?.trim() || "Group Stage",
@@ -2153,6 +1602,7 @@ export function createMatchFromSetup(teamAInput, teamBInput, settings = {}) {
     teamB,
     format: settings.format ?? "BO3",
     speed: settings.speed,
+    streamMinutes: settings.streamMinutes ?? 10,
     showDetailedLogs: Boolean(settings.showDetailedLogs),
     tournament,
     veto,
@@ -2221,29 +1671,6 @@ function updateInventoryMeta(inventory) {
   };
 }
 
-function getRoundType(teamState, opponentState, roundNumber, isOvertime) {
-  if (!isOvertime && (roundNumber === 1 || roundNumber === 13)) {
-    return "pistol";
-  }
-
-  const averageMoney = average(teamState.players.map((player) => player.money));
-  const opponentAverageMoney = average(opponentState.players.map((player) => player.money));
-
-  if (opponentAverageMoney < 2000 && averageMoney >= 4000) {
-    return "antiEco";
-  }
-
-  if (averageMoney < 2000) {
-    return "eco";
-  }
-
-  if (averageMoney < 4000) {
-    return "force";
-  }
-
-  return "full";
-}
-
 function utilityPriority(role, side) {
   const mollyName = side === "CT" ? "incendiary" : "molotov";
 
@@ -2266,6 +1693,10 @@ function chooseDesiredWeaponId(player, side, roundType, money) {
   const existingTier = getWeapon(player.inventory.weaponId).tier;
 
   if (roundType === "pistol") {
+    // Most pistol players keep the free sidearm to afford kevlar or utility.
+    if (player.role === "Support" || player.role === "IGL" || random() < 0.68) {
+      return sideDefaultWeapon(side).id;
+    }
     if (player.aim >= 90 && money >= 700) {
       return "DEAGLE";
     }
@@ -2282,23 +1713,7 @@ function chooseDesiredWeaponId(player, side, roundType, money) {
   }
 
   if (roundType === "eco") {
-    if (existingTier >= 5) {
-      return player.inventory.weaponId;
-    }
-
-    if (player.aim >= 86 && money >= 700) {
-      return "DEAGLE";
-    }
-
-    if (money >= 500) {
-      return side === "CT" ? "FIVESEVEN" : "TEC9";
-    }
-
-    if (money >= 300) {
-      return "P250";
-    }
-
-    return sideDefaultWeapon(side).id;
+    return existingTier > 1 ? player.inventory.weaponId : sideDefaultWeapon(side).id;
   }
 
   if (roundType === "force") {
@@ -2382,14 +1797,16 @@ function shouldBuyHelmet(roundType) {
   return roundType === "full" || roundType === "antiEco";
 }
 
-function purchasePlayerLoadout(player, side, roundType) {
+function purchasePlayerLoadout(player, side, roundType, hero) {
   const next = deepClone(player);
   let bank = next.money;
   let spent = 0;
   let inventory =
     roundType === "pistol" ? createInventory(side) : deepClone(next.inventory ?? createInventory(side));
 
-  const desiredWeaponId = chooseDesiredWeaponId(next, side, roundType, bank);
+  const current = getWeapon(inventory.weaponId);
+  const desiredWeaponId = current.tier >= 5 || (current.tier === 4 && roundType === "force")
+    ? current.id : chooseDesiredWeaponId(next, side, hero ? "full" : roundType, bank);
   if (desiredWeaponId !== inventory.weaponId) {
     const desiredWeapon = getWeapon(desiredWeaponId);
     if (bank >= desiredWeapon.cost) {
@@ -2399,18 +1816,19 @@ function purchasePlayerLoadout(player, side, roundType) {
     }
   }
 
+  const helmetPrice = ARMOR_COSTS.helmet - (inventory.armor ? ARMOR_COSTS.kevlar : 0);
   if (roundType === "pistol") {
-    if (bank >= ARMOR_COSTS.kevlar && next.role !== "AWPer") {
+    if (bank >= ARMOR_COSTS.kevlar && next.role !== "Support" && next.role !== "IGL") {
       bank -= ARMOR_COSTS.kevlar;
       spent += ARMOR_COSTS.kevlar;
       inventory.armor = true;
     }
-  } else if (!inventory.helmet && shouldBuyHelmet(roundType) && bank >= ARMOR_COSTS.helmet) {
-    bank -= ARMOR_COSTS.helmet;
-    spent += ARMOR_COSTS.helmet;
+  } else if (!inventory.helmet && shouldBuyHelmet(roundType) && bank >= helmetPrice) {
+    bank -= helmetPrice;
+    spent += helmetPrice;
     inventory.armor = true;
     inventory.helmet = true;
-  } else if (!inventory.armor && bank >= ARMOR_COSTS.kevlar && roundType !== "eco") {
+  } else if (!inventory.armor && bank >= ARMOR_COSTS.kevlar && (roundType !== "eco" || hero)) {
     bank -= ARMOR_COSTS.kevlar;
     spent += ARMOR_COSTS.kevlar;
     inventory.armor = true;
@@ -2426,7 +1844,7 @@ function purchasePlayerLoadout(player, side, roundType) {
           4
         );
 
-  inventory.utilityItems = [];
+  inventory.utilityItems = [...inventory.utilityItems];
   for (const utilityName of desiredUtilities) {
     if (inventory.utilityItems.length >= utilitySlots) {
       break;
@@ -2466,14 +1884,15 @@ function purchasePlayerLoadout(player, side, roundType) {
   return { player: next, spent, loadoutValue: inventory.value };
 }
 
-function prepareTeamForRound(teamStateInput, opponentState, roundNumber, isOvertime) {
+function prepareTeamForRound(teamStateInput, roundType) {
   const teamState = ensureMapForm(deepClone(teamStateInput));
-  const roundType = getRoundType(teamState, opponentState, roundNumber, isOvertime);
-  let totalSpent = 0;
+  const drops = roundType === "pistol" ? [] : reserveDrops(teamState, roundType, WEAPON_CATALOG);
+  const hero = heroBuyer(teamState, roundType, WEAPON_CATALOG);
+  let totalSpent = sum(drops.map((d) => d.cost));
   let totalLoadoutValue = 0;
 
   teamState.players = teamState.players.map((player) => {
-    const result = purchasePlayerLoadout(player, teamState.side, roundType);
+    const result = purchasePlayerLoadout(player, teamState.side, roundType, player.id === hero);
     totalSpent += result.spent;
     totalLoadoutValue += result.loadoutValue;
     return {
@@ -2489,7 +1908,7 @@ function prepareTeamForRound(teamStateInput, opponentState, roundNumber, isOvert
   return {
     teamState,
     roundType,
-    totalSpent,
+    totalSpent, drops, hero,
     totalLoadoutValue,
   };
 }
@@ -2498,10 +1917,13 @@ function resetTeamForHalf(teamStateInput, side, money) {
   const teamState = deepClone(teamStateInput);
   teamState.side = side;
   teamState.lossStreak = 0;
+  teamState.lossLevel = money === 800 ? 1 : 0;
   teamState.moraleBoost = 0;
   teamState.upsetBoost = 0;
   teamState.players = teamState.players.map((player) => ({
     ...player,
+    confidence: (player.confidence ?? 0) * 0.4,
+    missedPicks: 0,
     money,
     hp: 100,
     alive: true,
@@ -2622,13 +2044,13 @@ function buildTWinProbability(tTeamState, ctTeamState, mapName, tLoadoutValue, c
   return clamp(tScore / Math.max(0.01, tScore + ctScore), 0.08, 0.92);
 }
 
-function chooseStrategy(mapName, tTeamState) {
+function chooseStrategy(mapName, tTeamState, shareA) {
   const mapConfig = MAP_CONFIGS[mapName];
-  const splitSite = random() < 0.5 ? "A" : "B";
-  const fakeSite = random() < 0.5 ? "A" : "B";
+  const splitSite = random() < shareA ? "A" : "B";
+  const fakeSite = random() < 1 - shareA ? "A" : "B";
   const options = [
-    { id: "executeA", label: "execute A", site: "A", weight: 1.05 * mapConfig.entryWeight },
-    { id: "executeB", label: "execute B", site: "B", weight: 1.04 * mapConfig.utilityWeight },
+    { id: "executeA", label: "execute A", site: "A", weight: shareA * 2.1 * mapConfig.entryWeight },
+    { id: "executeB", label: "execute B", site: "B", weight: (1 - shareA) * 2.08 * mapConfig.utilityWeight },
     { id: "split", label: `split ${splitSite}`, site: splitSite, weight: 0.94 },
     { id: "midControl", label: "mid control", site: "Mid", weight: 0.9 * mapConfig.awpWeight },
     { id: "fake", label: `fake ${fakeSite}`, site: fakeSite, weight: 0.82 * mapConfig.lurkWeight },
@@ -2665,57 +2087,6 @@ function elapsedLog(logs, elapsed, label, kind = "event", options = {}) {
   }
 }
 
-function pickZone(mapName, site) {
-  const zonePool = MAP_ZONES[mapName][site] ?? MAP_ZONES[mapName].Mid;
-  return pick(zonePool);
-}
-
-function pickPlannedZone(roundPlan, lane, fallbackZones = [], options = {}) {
-  const lanePool = roundPlan?.[lane]?.length ? roundPlan[lane] : fallbackZones;
-  const eligiblePool = lanePool.filter((zone) =>
-    (!fallbackZones.length || fallbackZones.includes(zone)) &&
-    zoneAllowedAtTime(options.mapName, zone, options.phase ?? lane, options.elapsed ?? 0)
-  );
-  if (!eligiblePool.length) return null;
-  const candidatePool = eligiblePool;
-
-  if (
-    options.preferTrade &&
-    options.lastDeath?.zone &&
-    candidatePool.includes(options.lastDeath.zone) &&
-    (options.zoneUsage?.[options.lastDeath.zone] ?? 0) < Math.max(2, getZoneCapacity(options.lastDeath.zone)) &&
-    random() < 0.38
-  ) {
-    return options.lastDeath.zone;
-  }
-
-  const anchorIndex = Math.min(
-    candidatePool.length - 1,
-    Math.max(0, options.index ?? Math.floor(candidatePool.length / 2))
-  );
-  const anchorZone = candidatePool[anchorIndex];
-  return weightedPick(candidatePool, (zone) => {
-    const usage = options.zoneUsage?.[zone] ?? 0;
-    const capacity = getZoneCapacity(zone);
-    let weight = zone === anchorZone ? 1.35 : 1;
-    weight *= usage >= capacity ? 0.06 : 1 / (1 + usage * 1.4);
-    return weight;
-  });
-}
-
-// If the intended lane has no legal victim positions, replan within that
-// victim's side/time pool; never fall back to the unfiltered lane.
-function combatZone(roundPlan, lane, victimPool, options) {
-  const planned = pickPlannedZone(roundPlan, lane, victimPool, options);
-  if (planned) return planned;
-  const legal = victimPool.filter((zone) =>
-    zoneAllowedAtTime(options.mapName, zone, options.phase, options.elapsed)
-  );
-  if (!legal.length) return null;
-  roundPlan[lane] = uniqueZones([...(roundPlan[lane] ?? []), ...legal]);
-  return pickPlannedZone(roundPlan, lane, legal, options);
-}
-
 function strategyCallLabel(teamName, strategy, mapName, plantSite) {
   if (strategy.id === "midControl") {
     return `${teamName} ${strategy.label} on ${mapName} — pressure through mid before the ${plantSite} split`;
@@ -2728,42 +2099,6 @@ function strategyCallLabel(teamName, strategy, mapName, plantSite) {
   return `${teamName} ${strategy.label} on ${mapName} — hit toward ${plantSite}`;
 }
 
-function playerPhaseWeight(player, phase, side, range) {
-  const role = ROLE_ORDER[player.role] ?? 0;
-  let weight = 1 + compositeRating(player) / 100;
-
-  if (phase === "early") {
-    weight += player.role === "Entry Fragger" ? 1.1 : 0;
-    weight += player.role === "AWPer" && range === "long" ? 1.2 : 0;
-  }
-
-  if (phase === "mid") {
-    weight += player.role === "Lurker" ? 1.15 : 0;
-    weight += player.role === "IGL" ? 0.45 : 0;
-  }
-
-  if (phase === "site") {
-    weight += player.role === "Entry Fragger" ? 0.9 : 0;
-    weight += player.role === "Support" ? 0.4 : 0;
-  }
-
-  if (phase === "retake") {
-    weight += side === "CT" ? 0.7 : 0;
-    weight += player.role === "Support" || player.role === "IGL" ? 0.5 : 0;
-  }
-
-  weight += player.alive ? 0.5 : -10;
-  weight += role * 0.01;
-  return weight;
-}
-
-function pickCombatant(teamState, phase, range) {
-  return weightedPick(
-    getAlivePlayers(teamState),
-    (player) => playerPhaseWeight(player, phase, teamState.side, range)
-  );
-}
-
 function consumeUtility(player, utilityName) {
   const index = player.roundLoadout.utilityItems.indexOf(utilityName);
   if (index !== -1) {
@@ -2771,9 +2106,9 @@ function consumeUtility(player, utilityName) {
   }
 }
 
-function maybeFlashSupport(teamState) {
+function maybeFlashSupport(teamState, peeker, nearby) {
   const flashers = getAlivePlayers(teamState).filter((player) =>
-    player.roundLoadout.utilityItems.includes("flash")
+    player !== peeker && nearby(player) && player.roundLoadout.utilityItems.includes("flash")
   );
 
   if (!flashers.length || random() > average(flashers.map((player) => player.utility)) / 140) {
@@ -2785,129 +2120,24 @@ function maybeFlashSupport(teamState) {
   return flasher;
 }
 
-function maybeUtilityDamage({
-  attackingTeam,
-  defendingTeam,
-  attackingTeamKey,
-  defendingTeamKey,
-  teamStates,
-  logs,
-  timeline,
-  elapsed,
-  mapName,
-  site,
-  roundPlan,
-  roundFlags,
-  firstKillTaken,
-  lastDeath,
-  zoneUsage,
-}) {
-  const throwers = getAlivePlayers(attackingTeam).filter(
-    (player) =>
-      player.roundLoadout.utilityItems.includes("he") ||
-      player.roundLoadout.utilityItems.includes("molotov") ||
-      player.roundLoadout.utilityItems.includes("incendiary")
-  );
-
-  if (!throwers.length || random() > average(throwers.map((player) => player.utility)) / 120) {
-    return { firstKillTaken, lastDeath };
-  }
-
-  const thrower = weightedPick(throwers, (player) => player.utility + player.gameSense);
-  const grenadeType = thrower.roundLoadout.utilityItems.includes("he")
-    ? "he"
-    : thrower.roundLoadout.utilityItems.includes("molotov")
-      ? "molotov"
-      : "incendiary";
-  const target = pickCombatant(defendingTeam, "site", "close");
-  if (!target) return { firstKillTaken, lastDeath };
-  const utilityZone = combatZone(
-    roundPlan,
-    "utility",
-    buildVictimZonePool(mapName, site, "utility", defendingTeam.side),
-    {
-    lastDeath,
-      elapsed,
-      phase: "utility",
-      mapName,
-      site,
-      zoneUsage,
-    }
-  );
-  if (!utilityZone) return { firstKillTaken, lastDeath };
-  consumeUtility(thrower, grenadeType);
-  const damage = Math.min(target.hp, Math.round(rand(18, 44) * (thrower.utility / 90)));
+function maybeUtilityDamage(team, target, zone, site, teamStates, roundFlags, logs, timeline, elapsed, nearby) {
+  const grenades = ["he"];
+  const throwers = getAlivePlayers(team).filter((p) =>
+    nearby(p) && p.roundLoadout.utilityItems.some((item) => grenades.includes(item)));
+  if (!throwers.length || random() > teamAverage(team, "utility") / 125) return;
+  const thrower = weightedPick(throwers, (p) => p.utility + p.gameSense);
+  const grenade = grenades.find((item) => thrower.roundLoadout.utilityItems.includes(item));
+  consumeUtility(thrower, grenade);
+  // Opening utility only, before any lethal contact.
+  const damage = Math.min(target.hp - 1, Math.round(rand(18, 44) * thrower.utility / 90));
   target.hp -= damage;
   thrower.stats.damage += damage;
   roundFlags[thrower.id].damage += damage;
-  elapsedLog(
-    logs,
-    elapsed,
-    `${thrower.nickname} softens up ${target.nickname} with ${grenadeType} utility at ${utilityZone} for ${damage} damage`,
-    "utility",
-    {
-      timeline,
-      snapshot: buildPlaybackSnapshot(teamStates),
-      meta: {
-        actorId: thrower.id,
-        victimId: target.id,
-        zone: utilityZone,
-        site,
-      },
-    }
-  );
-
-  if (target.hp <= 0) {
-    recordZoneUse(zoneUsage, utilityZone);
-    target.alive = false;
-    target.hp = 0;
-    thrower.stats.kills += 1;
-    thrower.roundRewards += 300;
-    thrower.stats.bestRoundKills = Math.max(
-      thrower.stats.bestRoundKills,
-      roundFlags[thrower.id].kills + 1
-    );
-    target.stats.deaths += 1;
-    roundFlags[thrower.id].kills += 1;
-    roundFlags[thrower.id].gotKill = true;
-    roundFlags[target.id].died = true;
-    if (!firstKillTaken) {
-      thrower.stats.openingKills += 1;
-      roundFlags[thrower.id].openingKill = true;
-      firstKillTaken = true;
-    }
-    lastDeath = {
-      victimId: target.id,
-      killerId: thrower.id,
-      teamKey: defendingTeamKey,
-      zone: utilityZone,
-    };
-    elapsedLog(
-      logs,
-      elapsed,
-      `${thrower.nickname} finishes ${target.nickname} with utility at ${utilityZone}`,
-      "kill",
-      {
-        timeline,
-        snapshot: buildPlaybackSnapshot(teamStates),
-        meta: {
-          killerId: thrower.id,
-          victimId: target.id,
-          killerTeamKey: attackingTeamKey,
-          victimTeamKey: defendingTeamKey,
-          openingKill: roundFlags[thrower.id].openingKill,
-          viaUtility: true,
-          damage,
-          phase: "utility",
-          victimSide: defendingTeam.side,
-          zone: utilityZone,
-          site,
-        },
-      }
-    );
-  }
-
-  return { firstKillTaken, lastDeath };
+  if (damage >= 26) roundFlags[target.id].damager = thrower;
+  elapsedLog(logs, elapsed, `${thrower.nickname} tags ${target.nickname} with ${grenade} at ${zone} for ${damage}`, "utility", {
+    timeline, snapshot: buildPlaybackSnapshot(teamStates),
+    meta: { actorId: thrower.id, victimId: target.id, zone, site, damage, grenade },
+  });
 }
 
 function consistencyRoll(player) {
@@ -2919,30 +2149,6 @@ function hotStreakBonus(player) {
   return sum(player.stats.recentKillRounds.slice(-2)) >= 3 ? 0.08 : 0;
 }
 
-function duelWeaponModifier(attacker, defender, range) {
-  const attackerWeapon = getWeapon(attacker.roundLoadout.weaponId);
-  const defenderWeapon = getWeapon(defender.roundLoadout.weaponId);
-  let modifier = attackerWeapon.quality / Math.max(0.55, defenderWeapon.quality);
-
-  if (attackerWeapon.type === "rifle" && defenderWeapon.type === "pistol") {
-    modifier *= 1.4;
-  }
-
-  if (attackerWeapon.type === "awp" && range === "long") {
-    modifier *= 1.6;
-  }
-
-  if (attackerWeapon.type === "awp" && range === "close") {
-    modifier *= 0.8;
-  }
-
-  if (attackerWeapon.type === "smg" && range === "close") {
-    modifier *= 1.3;
-  }
-
-  return modifier;
-}
-
 function createRoundFlags(teamAState, teamBState) {
   const flags = {};
 
@@ -2951,7 +2157,7 @@ function createRoundFlags(teamAState, teamBState) {
       kills: 0,
       damage: 0,
       gotKill: false,
-      gotAssist: false,
+      assists: 0,
       died: false,
       traded: false,
       openingKill: false,
@@ -2961,36 +2167,8 @@ function createRoundFlags(teamAState, teamBState) {
   return flags;
 }
 
-function updateTrade(lastDeath, winnerTeamKey, loser, roundFlags) {
-  if (
-    lastDeath &&
-    lastDeath.teamKey === winnerTeamKey &&
-    lastDeath.killerId === loser.id
-  ) {
-    roundFlags[lastDeath.victimId].traded = true;
-    return true;
-  }
-
-  return false;
-}
-
-function maybeRandomAssist(winnerTeamState, killerId, roundFlags) {
-  const candidates = getAlivePlayers(winnerTeamState).filter(
-    (player) => player.id !== killerId
-  );
-
-  if (!candidates.length || random() > 0.18) {
-    return null;
-  }
-
-  const assister = weightedPick(candidates, (player) => player.utility + player.gameSense);
-  assister.stats.assists += 1;
-  roundFlags[assister.id].gotAssist = true;
-  return assister;
-}
-
-function maybeSupportChipDamage(teamState, excludedPlayerId, target, roundFlags) {
-  const helpers = getAlivePlayers(teamState).filter((player) => player.id !== excludedPlayerId);
+function maybeSupportChipDamage(teamState, excludedPlayerId, target, roundFlags, nearby) {
+  const helpers = getAlivePlayers(teamState).filter((player) => player.id !== excludedPlayerId && nearby(player));
 
   if (!helpers.length || random() > 0.6) {
     return null;
@@ -3002,16 +2180,8 @@ function maybeSupportChipDamage(teamState, excludedPlayerId, target, roundFlags)
   target.hp -= chipDamage;
   helper.stats.damage += chipDamage;
   roundFlags[helper.id].damage += chipDamage;
-  roundFlags[helper.id].gotAssist = true;
+
   return { helper, chipDamage };
-}
-
-function recordZoneUse(zoneUsage, zone) {
-  if (!zone) {
-    return;
-  }
-
-  zoneUsage[zone] = (zoneUsage[zone] ?? 0) + 1;
 }
 
 function getTeamKillCount(teamState, roundFlags) {
@@ -3025,10 +2195,8 @@ function resolveDuelEvent({
   defenderTeamKey,
   teamStates,
   phase,
-  range,
-  mapName,
+  angle, seeds, nearby, range,
   site,
-  roundPlan,
   logs,
   elapsed,
   roundFlags,
@@ -3037,34 +2205,22 @@ function resolveDuelEvent({
   lastDeath,
   tacticalPenalty,
   timeline,
-  duelIndex = 0,
-  zoneUsage,
 }) {
   const attackerTeam = teamStates[attackerTeamKey];
   const defenderTeam = teamStates[defenderTeamKey];
-  const attackerAlive = getAlivePlayers(attackerTeam).length;
-  const defenderAlive = getAlivePlayers(defenderTeam).length;
 
-  let chance =
-    attacker.aim / Math.max(1, attacker.aim + defender.aim) +
-    (attacker.gameSense - defender.gameSense) / 240;
-  chance *= duelWeaponModifier(attacker, defender, range);
-  chance *= consistencyRoll(attacker) * (attacker.mapForm ?? 1);
-  chance /= Math.max(0.5, consistencyRoll(defender) * (defender.mapForm ?? 1));
-  chance += hotStreakBonus(attacker) - hotStreakBonus(defender);
-  chance += attackerTeam.players.some((player) => player.role === "IGL" && player.alive) ? 0.02 : 0;
-  chance -= defenderTeam.players.some((player) => player.role === "IGL" && player.alive) ? 0.02 : 0;
-  chance += tacticalPenalty[attackerTeamKey] ?? 0;
-  chance -= tacticalPenalty[defenderTeamKey] ?? 0;
-  chance += flashSupport ? 0.08 : 0;
-  chance += phase === "early" && attacker.role === "Entry Fragger" ? 0.1 : 0;
-  chance += phase === "site" && attacker.role === "Entry Fragger" ? 0.05 : 0;
-  chance += attacker.role === "AWPer" && range === "long" ? 0.05 : 0;
-  chance -= attacker.role === "AWPer" && range === "close" ? 0.06 : 0;
-  chance += attackerAlive === 1 && defenderAlive > 1 ? attacker.clutch / 900 : 0;
-  chance -= defenderAlive === 1 && attackerAlive > 1 ? defender.clutch / 900 : 0;
-  chance = clamp(chance, 0.08, 0.92);
-
+  function strength(player, team, key, initiative) {
+    const leader = team.players.find((p) => p.alive && (p.isCaptain || p.role === "IGL"));
+    return duelStrength(player, getWeapon(player.roundLoadout.weaponId), {
+      phase, range, initiative, alive: getAlivePlayers(team).length,
+      flash: initiative ? flashSupport : null,
+      form: consistencyRoll(player) * (player.mapForm ?? 1),
+      tactics: (player.mentalEdge ?? 0) + tacticalPenalty[key] + (team.side === "CT" && phase !== "retake" ? 0.13 : 0)
+        + (leader ? 0.08 : 0) + hotStreakBonus(player) * 2,
+    });
+  }
+  const chance = duelOdds(strength(attacker, attackerTeam, attackerTeamKey, true),
+    strength(defender, defenderTeam, defenderTeamKey, false));
   const attackerWins = random() < chance;
   const winner = attackerWins ? attacker : defender;
   const loser = attackerWins ? defender : attacker;
@@ -3072,24 +2228,10 @@ function resolveDuelEvent({
   const loserTeam = attackerWins ? defenderTeam : attackerTeam;
   const winnerTeamKey = attackerWins ? attackerTeamKey : defenderTeamKey;
   const loserTeamKey = attackerWins ? defenderTeamKey : attackerTeamKey;
-  const lane = phase === "early" ? "early"
-    : phase === "retake" ? (loserTeam.side === "CT" ? "retake" : "postPlant")
-    : phase === "mid" ? "mid" : "hit";
-  const victimZonePool = buildVictimZonePool(mapName, site, phase, loserTeam.side);
-  const zone = combatZone(roundPlan, lane, victimZonePool, {
-    lastDeath,
-    preferTrade: phase === "retake",
-    index: duelIndex,
-    elapsed,
-    phase,
-    mapName,
-    site,
-    zoneUsage,
-  });
-  if (!zone) {
-    return { elapsed: elapsed + 5, firstKillTaken, lastDeath, tacticalPenalty };
-  }
-  const headshot = random() < clamp(winner.aim / 150, 0.12, 0.65);
+  const zone = angle[loserTeam.side];
+  const killerZone = angle[winnerTeam.side];
+  const weapon = getWeapon(winner.roundLoadout.weaponId);
+  const headshot = random() < (weapon.type === "awp" ? 0.06 : clamp(winner.aim / 158, 0.12, 0.65));
   // A lethal burst removes the victim's remaining HP, not nominal weapon
   // overkill. Return fire and support chips cannot damage below one HP.
   const damage = loser.hp;
@@ -3119,10 +2261,7 @@ function resolveDuelEvent({
     roundFlags[winner.id].openingKill = true;
   }
 
-  if (
-    winner.role === "Entry Fragger" &&
-    (phase === "early" || phase === "site" || phase === "retake")
-  ) {
+  if (!firstKillTaken && winnerTeam.side === "T") {
     winner.stats.entriesWon += 1;
   }
 
@@ -3130,14 +2269,23 @@ function resolveDuelEvent({
       winnerTeam.players.some((player) => player.id === flashSupport.id)) {
     flashSupport.stats.assists += 1;
     flashSupport.stats.flashAssists += 1;
-    roundFlags[flashSupport.id].gotAssist = true;
+    roundFlags[flashSupport.id].assists += 1;
   } else {
-    maybeRandomAssist(winnerTeam, winner.id, roundFlags);
+    const helper = roundFlags[loser.id].damager;
+    if (helper && helper !== winner) {
+      helper.stats.assists += 1;
+      roundFlags[helper.id].assists += 1;
+    }
   }
 
-  const traded = updateTrade(lastDeath, winnerTeamKey, loser, roundFlags);
-  const supportChip = maybeSupportChipDamage(loserTeam, loser.id, winner, roundFlags);
-  recordZoneUse(zoneUsage, zone);
+  const traded = lastDeath?.killerId === loser.id && lastDeath.angle === angle &&
+    lastDeath.killerPositionSeed === seeds[loserTeam.side] &&
+    elapsed - lastDeath.elapsed <= 5;
+  if (traded) roundFlags[lastDeath.victimId].traded = true;
+
+  if (returnDamage >= 26) roundFlags[winner.id].damager = loser;
+  const killerPositionSeed = seeds[winnerTeam.side];
+  const victimPositionSeed = traded ? lastDeath.killerPositionSeed : seeds[loserTeam.side];
   const prefix = traded ? `${winner.nickname} trades out ${loser.nickname}` : `${winner.nickname} picks off ${loser.nickname}`;
   elapsedLog(
     logs,
@@ -3155,7 +2303,12 @@ function resolveDuelEvent({
         killerTeamKey: winnerTeamKey,
         victimTeamKey: loserTeamKey,
         victimSide: loserTeam.side,
-        openingKill: roundFlags[winner.id].openingKill,
+        openingKill: !firstKillTaken,
+        range,
+        killerZone,
+        killerPositionSeed,
+        victimPositionSeed,
+        lurkKill: phase === "lurk" && winner.role === "Lurker",
         headshot,
         traded,
         zone,
@@ -3169,10 +2322,11 @@ function resolveDuelEvent({
     }
   );
 
+  const supportChip = maybeSupportChipDamage(loserTeam, loser.id, winner, roundFlags, nearby);
   if (supportChip) {
     elapsedLog(
       logs,
-      elapsed + 1,
+      elapsed,
       `${supportChip.helper.nickname} tags ${winner.nickname} for ${supportChip.chipDamage} in the trade attempt`,
       "damage",
       {
@@ -3190,7 +2344,7 @@ function resolveDuelEvent({
     tacticalPenalty[loserTeamKey] = (tacticalPenalty[loserTeamKey] ?? 0) - 0.05;
     elapsedLog(
       logs,
-      elapsed + 1,
+      elapsed,
       `${loser.nickname} falls early and ${loserTeam.team.tag} lose the mid-round call structure`,
       "note",
       {
@@ -3200,113 +2354,7 @@ function resolveDuelEvent({
     );
   }
 
-  return {
-    elapsed: elapsed + Math.round(rand(5, 10)),
-    firstKillTaken: true,
-    lastDeath: {
-      victimId: loser.id,
-      killerId: winner.id,
-      teamKey: loserTeamKey,
-      zone,
-    },
-    tacticalPenalty,
-  };
-}
-
-function maybeLurkKill({
-  teamKey,
-  enemyKey,
-  teamStates,
-  mapName,
-  roundPlan,
-  logs,
-  timeline,
-  elapsed,
-  roundFlags,
-  firstKillTaken,
-  lastDeath,
-  zoneUsage,
-}) {
-  const lurker = getAlivePlayers(teamStates[teamKey]).find((player) => player.role === "Lurker");
-  if (!lurker) {
-    return { elapsed, firstKillTaken, lastDeath };
-  }
-
-  const triggerChance = clamp(
-    lurker.gameSense / 170 * MAP_CONFIGS[mapName].lurkWeight,
-    0.1,
-    0.72
-  );
-
-  if (random() > triggerChance) {
-    return { elapsed, firstKillTaken, lastDeath };
-  }
-
-  const target = pickCombatant(teamStates[enemyKey], "mid", "mid");
-  if (!target) {
-    return { elapsed, firstKillTaken, lastDeath };
-  }
-
-  const zone = combatZone(roundPlan, "lurk", buildVictimZonePool(mapName, "Mid", "lurk", teamStates[enemyKey].side), {
-    lastDeath,
-    elapsed,
-    phase: "lurk",
-    mapName,
-    site: "Mid",
-    zoneUsage,
-  });
-  if (!zone) return { elapsed: elapsed + 4, firstKillTaken, lastDeath };
-  const damage = target.hp;
-  target.alive = false;
-  target.hp = 0;
-  lurker.stats.kills += 1;
-  lurker.stats.damage += damage;
-  lurker.roundRewards += getWeapon(lurker.roundLoadout.weaponId).killReward;
-  target.stats.deaths += 1;
-  roundFlags[lurker.id].kills += 1;
-  roundFlags[lurker.id].damage += damage;
-  roundFlags[lurker.id].gotKill = true;
-  roundFlags[target.id].died = true;
-
-  if (!firstKillTaken) {
-    lurker.stats.openingKills += 1;
-    roundFlags[lurker.id].openingKill = true;
-  }
-
-  recordZoneUse(zoneUsage, zone);
-
-  elapsedLog(
-    logs,
-    elapsed,
-    `${lurker.nickname} slips through the timing and catches ${target.nickname} lurking at ${zone}`,
-    "kill",
-    {
-      timeline,
-      snapshot: buildPlaybackSnapshot(teamStates),
-      meta: {
-        killerId: lurker.id,
-        victimId: target.id,
-        killerNickname: lurker.nickname,
-        victimNickname: target.nickname,
-        killerTeamKey: teamKey,
-        victimTeamKey: enemyKey,
-        victimSide: teamStates[enemyKey].side,
-        openingKill: roundFlags[lurker.id].openingKill,
-        lurkKill: true,
-        damage,
-        phase: "lurk",
-        zone,
-        site: "Mid",
-        weaponLabel: getWeapon(lurker.roundLoadout.weaponId).label,
-      },
-    }
-  );
-
-  return {
-    elapsed: elapsed + Math.round(rand(4, 8)),
-    firstKillTaken: true,
-    lastDeath: { victimId: target.id, killerId: lurker.id, teamKey: enemyKey, zone },
-  };
+  return { victimId: loser.id, killerId: winner.id, elapsed, angle, site, killerPositionSeed };
 }
 
 function highestRatedPlayer(teamState) {
@@ -3344,6 +2392,7 @@ function buildPlayerPanel(player) {
     helmet: player.roundLoadout.helmet,
     defuseKit: player.roundLoadout.defuseKit,
     utilityCount: player.roundLoadout.utilityItems.length,
+    confidence: round(player.confidence ?? 0, 2) || 0,
     hp: player.hp,
     alive: player.alive,
     kills: player.stats.kills,
@@ -3364,7 +2413,7 @@ function buildPlaybackSnapshot(teamStates) {
 function buildRoundPlayerStats(teamKey, teamState, roundFlags) {
   return teamState.players.map((player) => {
     const flags = roundFlags[player.id];
-    const assistCount = flags.gotAssist ? 1 : 0;
+    const assistCount = flags.assists;
     const rawFormScore =
       flags.kills * 1.22 +
       assistCount * 0.46 +
@@ -3399,8 +2448,10 @@ function settleTeamAfterRound(teamStateInput, options) {
     roundFlags,
     side,
     winnerRoundType,
-    pistolLossBoost,
+    pistolLossBoost, reason,
   } = options;
+
+  teamState.lossLevel = clamp((teamState.lossLevel ?? 0) + (won ? -1 : 1), 0, 4);
 
   teamState.lossStreak = won ? 0 : teamState.lossStreak + 1;
   teamState.recentResults = [...teamState.recentResults.slice(-2), won ? "W" : "L"];
@@ -3414,11 +2465,12 @@ function settleTeamAfterRound(teamStateInput, options) {
   teamState.players = teamState.players.map((player) => {
     const flags = roundFlags[player.id];
     const survived = player.alive;
-    const nextMoney = clamp(player.money + player.roundRewards + payout, 0, 16000);
+    const denied = !won && side === "T" && survived && reason === "time";
+    const nextMoney = clamp(player.money + player.roundRewards + (denied ? 0 : payout), 0, 16000);
     const nextInventory = survived
       ? updateInventoryMeta({
           ...player.roundLoadout,
-          utilityItems: [],
+          utilityItems: [...player.roundLoadout.utilityItems],
         })
       : createInventory(side);
     const recentKillRounds = [...player.stats.recentKillRounds, flags.kills].slice(-2);
@@ -3427,7 +2479,7 @@ function settleTeamAfterRound(teamStateInput, options) {
       roundsPlayed: player.stats.roundsPlayed + 1,
       kastRounds:
         player.stats.kastRounds +
-        (flags.gotKill || flags.gotAssist || survived || flags.traded ? 1 : 0),
+        (flags.gotKill || flags.assists > 0 || survived || flags.traded ? 1 : 0),
       survivedRounds: player.stats.survivedRounds + (survived ? 1 : 0),
       tradedRounds: player.stats.tradedRounds + (flags.traded ? 1 : 0),
       bestRoundKills: Math.max(player.stats.bestRoundKills, flags.kills),
@@ -3464,35 +2516,29 @@ export function simulateRound(teamAStateInput, teamBStateInput, mapName, economy
 }
 
 function simulateRoundInternal(teamAStateInput, teamBStateInput, mapName, economy, roundContext) {
-  const preparedTeamA = prepareTeamForRound(
-    teamAStateInput,
-    teamBStateInput,
-    roundContext.roundNumber,
-    roundContext.isOvertime
-  );
-  const preparedTeamB = prepareTeamForRound(
-    teamBStateInput,
-    teamAStateInput,
-    roundContext.roundNumber,
-    roundContext.isOvertime
-  );
+  const preparedTeamA = prepareTeamForRound(teamAStateInput, roundContext.roundType.teamA);
+  const preparedTeamB = prepareTeamForRound(teamBStateInput, roundContext.roundType.teamB);
   const teamStates = {
     teamA: preparedTeamA.teamState,
     teamB: preparedTeamB.teamState,
   };
 
+  const pressure = roundContext.isOvertime ? 1 : Math.max(...Object.values(economy.score)) >= 11
+    ? 0.85 : roundContext.stage === "Grand Final" ? 0.45 : 0;
+  for (const key of ["teamA", "teamB"]) prepareMind(teamStates[key], roundContext.timeoutCalled === key, pressure);
   const roundFlags = createRoundFlags(teamStates.teamA, teamStates.teamB);
   const startLoadouts = buildPlaybackSnapshot(teamStates);
   const tKey = teamStates.teamA.side === "T" ? "teamA" : "teamB";
   const ctKey = tKey === "teamA" ? "teamB" : "teamA";
   const logs = [];
   const timeline = [];
-  const tacticalPenalty = { teamA: 0, teamB: 0 };
+  const sideEdge = (MAP_CONFIGS[mapName].baseCT - 0.5) * 0.85;
+  const tacticalPenalty = { [ctKey]: sideEdge, [tKey]: -sideEdge };
   const clutchState = {
     teamA: null,
     teamB: null,
   };
-  const zoneUsage = {};
+
   const tWinProbability = buildTWinProbability(
     teamStates[tKey],
     teamStates[ctKey],
@@ -3504,27 +2550,20 @@ function simulateRoundInternal(teamAStateInput, teamBStateInput, mapName, econom
     tKey === "teamA"
       ? { teamA: round(tWinProbability, 3), teamB: round(1 - tWinProbability, 3) }
       : { teamA: round(1 - tWinProbability, 3), teamB: round(tWinProbability, 3) };
-  const strategy = chooseStrategy(mapName, teamStates[tKey]);
-  let elapsed = 10;
-  let firstKillTaken = false;
-  let lastDeath = null;
-  let bombPlanted = false;
-  let plantedAt = null;
-  let detonationAt = null;
-  let plantSite =
+  const timing = tempo(mapName, random(), rand(-0.24,0.24));
+  const strategy = chooseStrategy(mapName, teamStates[tKey], timing.shareA);
+  let elapsed = 1;
+  const plantSite =
     strategy.id === "fake"
       ? oppositeSite(strategy.site)
       : strategy.site === "Mid"
-        ? (random() < 0.5 ? "A" : "B")
+        ? (random() < timing.shareA ? "A" : "B")
         : strategy.site;
-  const openingSite = strategy.site === "Mid" ? "Mid" : strategy.site;
-  const roundPlan = buildRoundZonePlan(mapName, strategy, plantSite);
-
   if (roundContext.timeoutCalled === "teamA" || roundContext.timeoutCalled === "teamB") {
     const timeoutTeam = roundContext.timeoutCalled === "teamA" ? teamStates.teamA : teamStates.teamB;
     elapsedLog(
       logs,
-      3,
+      0,
       `TACTICAL TIMEOUT — ${timeoutTeam.team.coach.nickname} draws up the play`,
       "timeout",
       {
@@ -3545,143 +2584,10 @@ function simulateRoundInternal(teamAStateInput, teamBStateInput, mapName, econom
     }
   );
 
-  const ctUtilityAverage = average(teamStates[ctKey].players.map((player) => player.utility));
-  if (MAP_CONFIGS[mapName].utilityWeight > 1.04 && ctUtilityAverage >= 82) {
-    elapsedLog(
-      logs,
-      elapsed + 2,
-      `${teamStates[ctKey].team.tag} stack utility toward ${plantSite} and make the choke brutal`,
-      "utility",
-      {
-        timeline,
-        snapshot: buildPlaybackSnapshot(teamStates),
-      }
-    );
-  }
-
-  const tUtilityResult = maybeUtilityDamage({
-    attackingTeam: teamStates[tKey],
-    defendingTeam: teamStates[ctKey],
-    attackingTeamKey: tKey,
-    defendingTeamKey: ctKey,
-    teamStates,
-    logs,
-    timeline,
-    elapsed: elapsed + 3,
-    mapName,
-    site: openingSite,
-    roundPlan,
-    roundFlags,
-    firstKillTaken,
-    lastDeath,
-    zoneUsage,
-  });
-  firstKillTaken = tUtilityResult.firstKillTaken;
-  lastDeath = tUtilityResult.lastDeath;
-  const ctUtilityResult = maybeUtilityDamage({
-    attackingTeam: teamStates[ctKey],
-    defendingTeam: teamStates[tKey],
-    attackingTeamKey: ctKey,
-    defendingTeamKey: tKey,
-    teamStates,
-    logs,
-    timeline,
-    elapsed: elapsed + 4,
-    mapName,
-    site: openingSite,
-    roundPlan,
-    roundFlags,
-    firstKillTaken,
-    lastDeath,
-    zoneUsage,
-  });
-  firstKillTaken = ctUtilityResult.firstKillTaken;
-  lastDeath = ctUtilityResult.lastDeath;
-
-  const earlyRange = MAP_CONFIGS[mapName].awpWeight > 1.05 || strategy.id === "midControl" ? "long" : "mid";
-  const earlyAttackerKey =
-    random() < clamp(tWinProbability + (teamStates[ctKey].side === "CT" ? -0.02 : 0.02), 0.2, 0.8)
-      ? tKey
-      : ctKey;
-  const earlyDefenderKey = earlyAttackerKey === tKey ? ctKey : tKey;
-  const earlyAttacker = pickCombatant(teamStates[earlyAttackerKey], "early", earlyRange);
-  const earlyDefender = pickCombatant(teamStates[earlyDefenderKey], "early", earlyRange);
-
-  if (earlyAttacker && earlyDefender) {
-    const flashZone = combatZone(roundPlan, "early", buildVictimZonePool(mapName, openingSite, "early", teamStates[earlyDefenderKey].side), {
-      lastDeath, elapsed: elapsed + 4, phase: "early", mapName, site: openingSite, zoneUsage,
-    });
-    const flashSupport = flashZone ? maybeFlashSupport(teamStates[earlyAttackerKey]) : null;
-    if (flashSupport) {
-      elapsedLog(
-        logs,
-        elapsed + 4,
-        `${flashSupport.nickname} flashes ${flashZone}, blinding ${earlyDefender.nickname} for ${round(rand(0.9, 1.6), 1)}s`,
-        "flash",
-        {
-          timeline,
-          snapshot: buildPlaybackSnapshot(teamStates),
-          meta: {
-            actorId: flashSupport.id,
-            victimId: earlyDefender.id,
-            zone: flashZone,
-            site: plantSite,
-          },
-        }
-      );
-    }
-
-    const duelResult = resolveDuelEvent({
-      attacker: earlyAttacker,
-      defender: earlyDefender,
-      attackerTeamKey: earlyAttackerKey,
-      defenderTeamKey: earlyDefenderKey,
-      teamStates,
-      phase: "early",
-      range: earlyRange,
-      mapName,
-      site: openingSite,
-      roundPlan,
-      logs,
-      elapsed: elapsed + 5,
-      roundFlags,
-      firstKillTaken,
-      flashSupport,
-      lastDeath,
-      tacticalPenalty,
-      timeline,
-      duelIndex: 0,
-      zoneUsage,
-    });
-    elapsed = duelResult.elapsed;
-    firstKillTaken = duelResult.firstKillTaken;
-    lastDeath = duelResult.lastDeath;
-  }
-
-  const lurkSourceKey = random() < 0.55 ? tKey : ctKey;
-  const lurkEnemyKey = lurkSourceKey === tKey ? ctKey : tKey;
-  const lurkResult = maybeLurkKill({
-    teamKey: lurkSourceKey,
-    enemyKey: lurkEnemyKey,
-    teamStates,
-    mapName,
-    roundPlan,
-    logs,
-    timeline,
-    elapsed,
-    roundFlags,
-    firstKillTaken,
-    lastDeath,
-    zoneUsage,
-  });
-  elapsed = lurkResult.elapsed;
-  firstKillTaken = lurkResult.firstKillTaken;
-  lastDeath = lurkResult.lastDeath;
-
   const maybeClutch = (teamKey, enemyKey) => {
     const teamAlive = getAlivePlayers(teamStates[teamKey]);
     const enemyAlive = getAlivePlayers(teamStates[enemyKey]);
-    if (teamAlive.length === 1 && enemyAlive.length > 1 && !clutchState[teamKey]) {
+    if (teamAlive.length === 1 && enemyAlive.length >= 1 && !clutchState[teamKey]) {
       clutchState[teamKey] = {
         playerId: teamAlive[0].id,
         nickname: teamAlive[0].nickname,
@@ -3690,7 +2596,7 @@ function simulateRoundInternal(teamAStateInput, teamBStateInput, mapName, econom
       teamAlive[0].stats.clutchAttempts += 1;
       elapsedLog(
         logs,
-        elapsed + 1,
+        elapsed,
         `${teamAlive[0].nickname} goes for the 1v${enemyAlive.length} clutch`,
         "clutch",
         {
@@ -3705,204 +2611,70 @@ function simulateRoundInternal(teamAStateInput, teamBStateInput, mapName, econom
     }
   };
 
-  maybeClutch(tKey, ctKey);
-  maybeClutch(ctKey, tKey);
-
-  const aliveT = getAlivePlayers(teamStates[tKey]).length;
-  const aliveCT = getAlivePlayers(teamStates[ctKey]).length;
-  const plantChance = clamp(
-    tWinProbability +
-      (aliveT - aliveCT) * 0.07 +
-      (strategy.id.startsWith("execute") ? 0.05 : 0) +
-      (teamStates[tKey].team.coach.mapKnowledge - teamStates[ctKey].team.coach.mapKnowledge) /
-        300,
-    0.16,
-    0.88
-  );
-
-  if (aliveT > 0 && aliveCT > 0 && random() < plantChance) {
-    bombPlanted = true;
-    const planter = weightedPick(getAlivePlayers(teamStates[tKey]), (player) =>
-      player.role === "Support" || player.role === "IGL" ? 1.5 : 1
-    );
-    elapsed += Math.round(rand(7, 12));
-    plantedAt = elapsed;
-    detonationAt = plantedAt + 40;
-    elapsedLog(
-      logs,
-      elapsed,
-      `Bomb planted at ${plantSite} by ${planter.nickname}`,
-      "bomb",
-      {
-        timeline,
-        snapshot: buildPlaybackSnapshot(teamStates),
-        meta: {
-          actorId: planter.id,
-          bombPlanted: true,
-          plantedAt,
-          detonationAt,
-          plantSite,
-        },
+  const lanes = {
+    ...assignLanes(teamStates[tKey].players, "T", strategy, plantSite),
+    ...assignLanes(teamStates[ctKey].players, "CT", strategy, plantSite),
+  };
+  const probe = ["split","midControl"].includes(strategy.id) ? "Mid" : strategy.site;
+  const emit = (at, kind, label, meta) => {
+    elapsedLog(logs,at,label,kind,{timeline,snapshot:buildPlaybackSnapshot(teamStates),meta});
+    return timeline.at(-1);
+  };
+  const battle=playBattle({
+    map:mapName,teams:teamStates,lanes,target:plantSite,probe,timing,emit,consume:consumeUtility,
+    damage(event,player,at) {
+      const thrower=[...teamStates[tKey].players,...teamStates[ctKey].players].find(p=>p.id===event.actorId);
+      if (teamStates[tKey].players.includes(thrower)===teamStates[tKey].players.includes(player)) return;
+      const damage=Math.min(player.hp-1,16);
+      if (damage<=0) return;
+      player.hp-=damage;
+      thrower.stats.damage+=damage;
+      roundFlags[thrower.id].damage+=damage;
+      roundFlags[player.id].damager=thrower;
+      emit(at,"damage",thrower.nickname+" burns "+player.nickname,{actorId:thrower.id,victimId:player.id,damage});
+    },
+    duel({t,ct,at,angle,phase,site,range,nearby,lastDeath}) {
+      elapsed=at;
+      const first=random()<(phase==="retake" ? .42 : .6);
+      const attacker=first?t.p:ct.p, defender=first?ct.p:t.p;
+      const attackerTeamKey=first?tKey:ctKey,defenderTeamKey=first?ctKey:tKey;
+      const attacking=teamStates[attackerTeamKey],defending=teamStates[defenderTeamKey];
+      if (!lastDeath) {
+        maybeUtilityDamage(attacking,defender,angle[defending.side],site,teamStates,roundFlags,logs,timeline,at,nearby);
+        maybeUtilityDamage(defending,attacker,angle[attacking.side],site,teamStates,roundFlags,logs,timeline,at,nearby);
       }
-    );
-  }
-
-  const duelLoop =
-    (bombPlanted ? 7 : 5) +
-    (strategy.id === "split" || strategy.id.startsWith("execute") ? 1 : 0);
-  for (let duelIndex = 0; duelIndex < duelLoop; duelIndex += 1) {
-    const aliveTs = getAlivePlayers(teamStates[tKey]).length;
-    const aliveCTs = getAlivePlayers(teamStates[ctKey]).length;
-    if (!aliveTs || !aliveCTs || elapsed + 3 >= (detonationAt ?? 115)) {
-      break;
-    }
-
-    maybeClutch(tKey, ctKey);
-    maybeClutch(ctKey, tKey);
-
-    const attackBias = bombPlanted
-      ? clamp((1 - tWinProbability) + (aliveCTs - aliveTs) * 0.05, 0.25, 0.7)
-      : clamp(tWinProbability + (aliveTs - aliveCTs) * 0.04, 0.3, 0.7);
-    const attackerKey = random() < attackBias ? (bombPlanted ? ctKey : tKey) : bombPlanted ? tKey : ctKey;
-    const defenderKey = attackerKey === tKey ? ctKey : tKey;
-    const phase = bombPlanted ? "retake" : "site";
-    const range = phase === "retake" ? "close" : duelIndex === 0 ? "mid" : "close";
-    const attacker = pickCombatant(teamStates[attackerKey], phase, range);
-    const defender = pickCombatant(teamStates[defenderKey], phase, range);
-
-    if (!attacker || !defender) {
-      break;
-    }
-
-    const flashZone = combatZone(
-      roundPlan,
-      bombPlanted ? "retake" : "hit",
-      buildVictimZonePool(mapName, plantSite, phase, teamStates[defenderKey].side),
-      { lastDeath, index: duelIndex, elapsed: elapsed + 1, phase, mapName, site: plantSite, zoneUsage }
-    );
-    const flashSupport = flashZone ? maybeFlashSupport(teamStates[attackerKey]) : null;
-    if (flashSupport) {
-      elapsedLog(
-        logs,
-        elapsed + 1,
-        `${flashSupport.nickname} sets up the peek with a pop flash into ${flashZone}`,
-        "flash",
-        {
-          timeline,
-          snapshot: buildPlaybackSnapshot(teamStates),
-          meta: {
-            actorId: flashSupport.id,
-            victimId: defender.id,
-            zone: flashZone,
-            site: plantSite,
-          },
-        }
-      );
-    }
-
-    const duelResult = resolveDuelEvent({
-      attacker,
-      defender,
-      attackerTeamKey: attackerKey,
-      defenderTeamKey: defenderKey,
-      teamStates,
-      phase,
-      range,
-      mapName,
-      site: plantSite,
-      roundPlan,
-      logs,
-      elapsed: elapsed + 2,
-      roundFlags,
-      firstKillTaken,
-      flashSupport,
-      lastDeath,
-      tacticalPenalty,
-      timeline,
-      duelIndex,
-      zoneUsage,
-    });
-
-    elapsed = duelResult.elapsed;
-    firstKillTaken = duelResult.firstKillTaken;
-    lastDeath = duelResult.lastDeath;
-  }
-
-  const aliveTPlayers = getAlivePlayers(teamStates[tKey]);
-  const aliveCTPlayers = getAlivePlayers(teamStates[ctKey]);
-
-  let winnerKey;
-  let reason;
-
-  let endedAt;
-  if (!aliveCTPlayers.length && aliveTPlayers.length) {
-    // Eliminating every CT ends the round immediately, even after a plant.
-    winnerKey = tKey;
-    reason = "elimination";
-    endedAt = Math.max(...timeline.map((event) => event.elapsed));
-  } else if (bombPlanted) {
-    const resolutionAt = Math.min(
-      aliveTPlayers.length ? elapsed : Math.max(...timeline.map((event) => event.elapsed)),
-      detonationAt
-    );
-    // Prefer a kit when it saves time. With no opponents left there is no
-    // random failed defuse: only the actual remaining bomb time matters.
-    const defuser = [...aliveCTPlayers].sort((left, right) =>
-      Number(right.roundLoadout.defuseKit) - Number(left.roundLoadout.defuseKit) ||
-      right.gameSense - left.gameSense
-    )[0];
-    const defuseDuration = defuser?.roundLoadout.defuseKit ? 5 : 10;
-    const retakeChance = clamp(
-      (1 - tWinProbability) +
-        (aliveCTPlayers.length - aliveTPlayers.length) * 0.06 +
-        (defuser ? defuser.gameSense / 280 : 0),
-      0.18,
-      0.82
-    );
-    const canFinish = defuser && resolutionAt + defuseDuration < detonationAt;
-    if (canFinish && (!aliveTPlayers.length || random() < retakeChance)) {
-      winnerKey = ctKey;
-      reason = "defuse";
-      endedAt = resolutionAt + defuseDuration;
-      elapsedLog(logs, resolutionAt, `${defuser.nickname} starts ${defuseDuration}s defuse`, "bomb", {
-        timeline,
-        snapshot: buildPlaybackSnapshot(teamStates),
-        meta: { actorId: defuser.id, defuseStarted: true, defuseDuration, plantedAt, detonationAt },
+      const flashSupport=maybeFlashSupport(attacking,attacker,nearby);
+      if (flashSupport) {
+        emit(at,"flash",flashSupport.nickname+" flashes "+defender.nickname,{
+          actorId:flashSupport.id,victimId:defender.id,zone:angle[defending.side],site,
+        });
+      }
+      const death=resolveDuelEvent({
+        attacker,defender,attackerTeamKey,defenderTeamKey,teamStates,phase,range,angle,
+        seeds:{T:t.pos,CT:ct.pos},nearby,site,logs,elapsed,roundFlags,
+        firstKillTaken:Boolean(lastDeath),flashSupport,lastDeath,tacticalPenalty,timeline,
       });
-      elapsedLog(logs, endedAt, `${defuser.nickname} completes the defuse`, "bomb", {
-        timeline,
-        snapshot: buildPlaybackSnapshot(teamStates),
-        meta: { actorId: defuser.id, defuse: true, defuseDuration, plantedAt, detonationAt },
-      });
-    } else {
-      winnerKey = tKey;
-      reason = "bomb exploded";
-      endedAt = detonationAt;
-      elapsedLog(logs, endedAt, `Bomb explodes on ${plantSite} and ${teamStates[tKey].team.tag} lock it in`, "bomb", {
-        timeline,
-        snapshot: buildPlaybackSnapshot(teamStates),
-        meta: { bombExploded: true, plantSite, plantedAt, detonationAt },
-      });
-    }
-  } else if (!aliveTPlayers.length && aliveCTPlayers.length) {
-    winnerKey = ctKey;
-    reason = "elimination";
-    endedAt = Math.max(...timeline.map((event) => event.elapsed));
-  } else {
-    // With CTs still alive, Ts can only win by planting or eliminating them.
-    winnerKey = ctKey;
-    reason = "time";
-    endedAt = 115;
-    elapsedLog(logs, endedAt, `Time expires and ${teamStates[ctKey].team.tag} hold the line`, "time", {
-      timeline,
-      snapshot: buildPlaybackSnapshot(teamStates),
-    });
+      maybeClutch(tKey,ctKey);
+      maybeClutch(ctKey,tKey);
+      return death;
+    },
+  });
+  const {winnerKey,reason,endedAt,plantedAt,executeAt,orders,bursts,possession}=battle;
+  const bombPlanted=plantedAt!==null;
+  const detonationAt=bombPlanted?plantedAt+40:null;
+
+  // Wall time stays in elapsed. Spectator clocks count down and reset to
+  // the bomb timer after a successful plant.
+  for (const event of [...timeline, ...logs]) {
+    const deadline = bombPlanted && event.elapsed >= plantedAt ? detonationAt : 115;
+    event.clock = formatElapsed(Math.max(0, deadline - event.elapsed));
   }
 
   const loserKey = winnerKey === "teamA" ? "teamB" : "teamA";
   const winnerSide = teamStates[winnerKey].side;
   const winnerPayout = winnerPayoutFromReason(winnerSide, reason);
-  const loserBonus = lossBonus(teamStates[loserKey].lossStreak + 1);
+  const plantBonus = reason === "defuse" ? 600 : 0;
+  const loserBonus = lossBonus((teamStates[loserKey].lossLevel ?? 0) + 1) + plantBonus;
   const pistolLossBoost =
     !roundContext.isOvertime && (roundContext.roundNumber === 1 || roundContext.roundNumber === 13)
       ? teamStates[loserKey].team.coach.motivationRating / 2000
@@ -3921,6 +2693,9 @@ function simulateRoundInternal(teamAStateInput, teamBStateInput, mapName, econom
     }
   }
 
+  const pickups = recoverWeapons(teamStates, timeline, winnerKey, WEAPON_CATALOG, updateInventoryMeta);
+  settleMind(teamStates[winnerKey], roundFlags, true, upset, clutchWinner);
+  settleMind(teamStates[loserKey], roundFlags, false, upset, null);
   const settledWinner = settleTeamAfterRound(teamStates[winnerKey], {
     won: true,
     payout: winnerPayout,
@@ -3930,7 +2705,7 @@ function simulateRoundInternal(teamAStateInput, teamBStateInput, mapName, econom
     pistolLossBoost: 0,
   });
   const settledLoser = settleTeamAfterRound(teamStates[loserKey], {
-    won: false,
+    won: false, reason,
     payout: loserBonus,
     roundFlags,
     side: teamStates[loserKey].side,
@@ -3993,6 +2768,11 @@ function simulateRoundInternal(teamAStateInput, teamBStateInput, mapName, econom
       startLoadouts,
       preRoundExpectancy,
       economy: {
+        drops: { teamA: preparedTeamA.drops, teamB: preparedTeamB.drops },
+        hero: { teamA: preparedTeamA.hero, teamB: preparedTeamB.hero },
+        nextBuy: { teamA: forecastBuy(nextTeamA), teamB: forecastBuy(nextTeamB) },
+        spent: { teamA: preparedTeamA.totalSpent, teamB: preparedTeamB.totalSpent },
+        pickups, plantBonus, loserBonus, winnerPayout,
         teamAEquipmentValue: preparedTeamA.totalLoadoutValue,
         teamBEquipmentValue: preparedTeamB.totalLoadoutValue,
         teamATotalMoney: sum(nextTeamA.players.map((player) => player.money)),
@@ -4030,6 +2810,7 @@ function simulateRoundInternal(teamAStateInput, teamBStateInput, mapName, econom
           : null,
       highlight,
       strategy: strategy.label,
+      lanes, executeAt, orders, bursts, possession,
     },
   };
 }
@@ -4055,7 +2836,9 @@ function swapSide(side) {
 }
 
 function applyPendingReset(mapInput) {
-  const map = deepClone(mapInput);
+  const map = { ...mapInput, rounds: [...mapInput.rounds], highlights: [...mapInput.highlights],
+    economyHistory: [...mapInput.economyHistory], teamAState: { ...mapInput.teamAState },
+    teamBState: { ...mapInput.teamBState } };
 
   if (map.nextReset === "halftime") {
     map.teamAState = resetTeamForHalf(map.teamAState, swapSide(map.teamAState.side), 800);
@@ -4123,7 +2906,8 @@ export function stepMatch(matchInput) {
 }
 
 function stepMatchInternal(matchInput) {
-  const match = deepClone(matchInput);
+  const match = { ...matchInput, maps: [...matchInput.maps], seriesScore: { ...matchInput.seriesScore },
+    timeoutsRemaining: { ...matchInput.timeoutsRemaining } };
 
   if (match.status !== "live") {
     return match;
@@ -4132,8 +2916,8 @@ function stepMatchInternal(matchInput) {
   let activeMap = applyPendingReset(match.maps[match.currentMapIndex]);
   const isOvertime = activeMap.overtimeNumber > 0;
   const roundType = {
-    teamA: getRoundType(activeMap.teamAState, activeMap.teamBState, activeMap.roundNumber, isOvertime),
-    teamB: getRoundType(activeMap.teamBState, activeMap.teamAState, activeMap.roundNumber, isOvertime),
+    teamA: planBuy(activeMap.teamAState, activeMap.teamBState, activeMap.roundNumber, isOvertime, { own: activeMap.score.teamA, enemy: activeMap.score.teamB }),
+    teamB: planBuy(activeMap.teamBState, activeMap.teamAState, activeMap.roundNumber, isOvertime, { own: activeMap.score.teamB, enemy: activeMap.score.teamA }),
   };
 
   let timeoutCalled = null;
@@ -4162,6 +2946,7 @@ function stepMatchInternal(matchInput) {
       timeoutCalled,
       roundType,
       matchFormat: match.format,
+      stage: match.tournament.stage,
     }
   );
 
@@ -4316,7 +3101,7 @@ function buildHalfBreakdown(map) {
 }
 
 export function buildResultsData(matchInput) {
-  const match = deepClone(matchInput);
+  const match = matchInput;
   const playedMaps = match.maps.filter((map) => map.rounds.length > 0);
   const aggregatedPlayers = {};
 

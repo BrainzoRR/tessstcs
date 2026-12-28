@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { db } from "@/lib/db";
+import { db, archiveDisabled } from "@/lib/db";
 import { entryToRow, rowToEntry } from "@/lib/db-sync";
 import { validateImport } from "@/lib/historyValidation.js";
 
@@ -13,6 +13,7 @@ export const dynamic = "force-dynamic";
  * Returns all stored entries, including rows absent from this client's archive.
  */
 export async function POST(req: NextRequest) {
+  if (archiveDisabled) return NextResponse.json({ error: "Local preview" }, { status: 403 });
   let body: unknown;
   try {
     body = await req.json();

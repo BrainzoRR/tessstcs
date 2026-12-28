@@ -121,7 +121,7 @@ test("PATCH requires actual booleans and validates the path id", async () => {
 
 test("single delete and GET retain the existing API contracts", async () => {
   const api = harness([historyEntry()]);
-  const list = await api.matches.GET();
+  const list = await api.matches.GET(request());
   assert.equal(list.status, 200);
   assert.equal(list.body.count, 1);
   assert.equal(list.body.entries[0].id, "match-1");
@@ -142,7 +142,7 @@ test("missing delete does not block subsequent queued saves", async () => {
       let result;
       if (init.method === "DELETE") result = await api.match.DELETE(request(null), paramsFor(decodeURIComponent(url.split("/").at(-1))));
       else if (init.method === "POST") result = await api.matches.POST(request(JSON.parse(init.body)));
-      else result = await api.matches.GET();
+      else result = await api.matches.GET(request());
       return { ok: result.status >= 200 && result.status < 300, status: result.status, json: async () => result.body };
     },
   });
@@ -158,15 +158,18 @@ test("missing delete does not block subsequent queued saves", async () => {
 test("server slimming removes only heavy payload and preserves death metadata", async () => {
   const api = harness();
   const entry = historyEntry();
+  const live = entry.data.maps[0].rounds[0];
+  Object.assign(live, { orders: { ace: [] }, bursts: [{ from: 12 }], possession: [] });
+  live.timeline.push({ kind: "smoke", pos: [15, 20], elapsed: 12, until: 30 });
   const original = structuredClone(entry);
   const row = api.entryToRow(entry);
   const slim = JSON.parse(row.dataJson);
   const map = slim.maps[0];
   for (const key of ["teamAPlayers", "teamBPlayers", "teamAState", "teamBState"]) assert.equal(key in map, false);
   const round = map.rounds[0];
-  for (const key of ["logs", "loadouts", "startLoadouts"]) assert.equal(key in round, false);
+  for (const key of ["logs", "loadouts", "startLoadouts", "orders", "bursts", "possession"]) assert.equal(key in round, false);
   const { snapshot, ...expectedEvent } = entry.data.maps[0].rounds[0].timeline[0];
-  assert.deepEqual(round.timeline[0], expectedEvent);
+  assert.deepEqual(round.timeline, [expectedEvent, live.timeline[1]]);
   assert.deepEqual(round.playerRoundStats, entry.data.maps[0].rounds[0].playerRoundStats);
   assert.equal(round.preRoundExpectancy, 0.6);
   assert.deepEqual(round.spectatorLeaders, ["ace"]);
@@ -182,4 +185,34 @@ test("database failures are still server errors, not validation errors", async (
   api.matchRecord.upsert = async () => { throw new Error("offline mock database"); };
   assert.equal((await api.sync.POST(request([historyEntry()]))).status, 500);
   assert.equal((await api.matches.POST(request(historyEntry()))).status, 500);
+});
+
+test("preview blocks every database route before any query", async () => {
+  const api = harness([], true);
+  const responses = await Promise.all([
+    api.matches.GET(request()), api.matches.POST(request(historyEntry())),
+    api.matches.DELETE(request(null, "?ids=match-1")), api.match.DELETE(request(), paramsFor()),
+    api.match.PATCH(request({ includedInStats: false }), paramsFor()),
+    api.sync.POST(request([])), api.debug.GET(),
+  ]);
+  for (const response of responses) assert.equal(response.status, 403);
+  assert.deepEqual(api.calls, []);
+});
+
+test("archive pages respect UTF-8 bytes and use an exclusive id cursor", async () => {
+  const entries = ["a", "b", "c"].map(id => historyEntry(id));
+  for (const entry of entries) entry.data.highlights = ["ы".repeat(710_000)];
+  const api = harness(entries);
+  api.matchRecord.findMany = async ({ where, orderBy, take }) => {
+    assert.deepEqual(orderBy, { id: "asc" });
+    return [...api.stored.values()].filter(row => row.id > (where.id?.gt ?? "")).slice(0, take);
+  };
+  const first = await api.matches.GET(request(null, "?paged=1"));
+  assert.equal(first.body.count, 2);
+  assert.equal(first.body.nextCursor, "b");
+  assert.ok(Buffer.byteLength(JSON.stringify(first.body)) < 4_000_000);
+  api.stored.delete("b");
+  const second = await api.matches.GET(request(null, "?paged=1&after=b"));
+  assert.deepEqual(second.body.entries.map(e => e.id), ["c"]);
+  assert.equal(second.body.nextCursor, null);
 });

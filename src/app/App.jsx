@@ -2,6 +2,9 @@
 import { Component, createContext, useContext, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from "react";
 import {
   AlertTriangle,
+  Bomb,
+  Maximize,
+  Skull,
   BarChart3,
   Check,
   ChevronDown,
@@ -12,6 +15,7 @@ import {
   FileUp,
   Filter,
   Flame,
+  Cloud,
   History,
   House,
   Play,
@@ -71,8 +75,11 @@ import {
   buildHistoryEntry,
   buildResultsData,
 } from "@/lib/simulation";
+import { Observer, MapBreak } from "./Observer";
+import { buildMovement } from "../lib/movement.js";
+import { streamTime, streamPlan, streamState } from "../lib/stream.js";
 import { RADAR_ASSETS } from "../lib/radarData.js";
-import { buildRadarMarkers, getRadarViewBox, normalizeRadarLookupKey, resolveRadarZoneLabel, resolveRadarPosition, isRadarPointInRegion } from "../lib/radar.js";
+import { spawnInRadarRegion, buildRadarMarkers, getRadarViewBox, normalizeRadarLookupKey, resolveRadarZoneLabel, resolveRadarPosition, isRadarPointInRegion } from "../lib/radar.js";
 import { createArchiveSync, restorePendingHistory, OUTBOX_KEY } from "../lib/archiveSync.js";
 import { validateImport } from "../lib/historyValidation.js";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from "@/components/ui/dialog";
@@ -90,61 +97,7 @@ import {
   sanitizeMatchHistoryEntries,
 } from "@/lib/archiveStats";
 
-// Strip heavy fields from a match entry BEFORE sending it to the server.
-// Vercel rejects HTTP request bodies larger than 4.5MB with 413 BEFORE the
-// server code runs, so server-side stripping (db-sync.ts) is too late for
-// BO5 matches (2-5MB). This mirrors the server-side strip so the wire
-// payload stays ~30-50KB per match even for BO5. UI reads the same slim
-// shape from the DB anyway, so nothing is lost.
-const HEAVY_MAP_KEYS_CLIENT = new Set([
-  "teamAPlayers",
-  "teamBPlayers",
-  "teamAState",
-  "teamBState",
-]);
-const HEAVY_ROUND_KEYS_CLIENT = new Set([
-  "logs",
-  "startLoadouts",
-  "loadouts",
-]);
-function slimEntryForSync(entry) {
-  if (!entry || typeof entry !== "object") return entry;
-  const data = entry.data;
-  if (!data || typeof data !== "object") return entry;
-  const slimmedData = { ...data };
-  if (Array.isArray(slimmedData.maps)) {
-    slimmedData.maps = slimmedData.maps.map((m) => {
-      if (!m || typeof m !== "object") return m;
-      const rest = {};
-      for (const key of Object.keys(m)) {
-        if (HEAVY_MAP_KEYS_CLIENT.has(key)) continue;
-        rest[key] = m[key];
-      }
-      if (Array.isArray(rest.rounds)) {
-        rest.rounds = rest.rounds.map((r) => {
-          if (!r || typeof r !== "object") return r;
-          const slim = {};
-          for (const key of Object.keys(r)) {
-            if (HEAVY_ROUND_KEYS_CLIENT.has(key)) continue;
-            // Strip `snapshot` from timeline events but keep the rest
-            if (key === "timeline" && Array.isArray(r[key])) {
-              slim[key] = r[key].map((event) => {
-                if (!event || typeof event !== "object") return event;
-                const { snapshot, ...eventRest } = event;
-                return eventRest;
-              });
-            } else {
-              slim[key] = r[key];
-            }
-          }
-          return slim;
-        });
-      }
-      return rest;
-    });
-  }
-  return { ...entry, data: slimmedData };
-}
+import { slimEntryForSync } from "@/lib/archivePayload.js";
 
 const LOCAL_PREVIEW = process.env.NEXT_PUBLIC_CS2_LOCAL_ONLY === "1";
 
@@ -280,6 +233,7 @@ function defaultSetup(teams) {
     teamBId: teams[1]?.id ?? teams[0]?.id ?? "",
     format: "BO3",
     speed: "live",
+    streamMinutes: 10, singleMap: "", reserveFor: "",
     showDetailedLogs: true,
     tournamentName: "Custom Event",
     stage: "Group Stage",
@@ -313,6 +267,9 @@ function sanitizeMatchSetup(setup, teams) {
     teamAId,
     teamBId,
     format: MATCH_FORMATS.includes(setup.format) ? setup.format : base.format,
+    streamMinutes: [5,10,15,20].includes(setup.streamMinutes) ? setup.streamMinutes : 10,
+    singleMap: [...MAP_POOL,"Overpass"].includes(setup.singleMap) ? setup.singleMap : "",
+    reserveFor: MAP_POOL.includes(setup.reserveFor) ? setup.reserveFor : "",
     speed: SPEED_OPTIONS.some((option) => option.id === setup.speed) ? setup.speed : base.speed,
     showDetailedLogs:
       typeof setup.showDetailedLogs === "boolean" ? setup.showDetailedLogs : base.showDetailedLogs,
@@ -1095,12 +1052,14 @@ function App() {
       );
       const liveRoundDuration =
         scaledPreset.preRollMs + playbackFrames.length * frameDelay + scaledPreset.postRollMs;
-      const commitDelay = Math.max(speed, liveRoundDuration);
+      const completed = nextMatch.maps[currentMatch.currentMapIndex].finished ? nextMatch : null;
+      const plan = liveLayoutMode==="stream" ? streamPlan(playbackSummary, currentMatch.streamMinutes ?? 10, Boolean(completed)) : null;
+      const commitDelay = plan?.duration ?? Math.max(speed, liveRoundDuration);
 
       startProgressTimer(commitDelay);
 
       setRoundPlayback({
-        summary: playbackSummary,
+        summary: playbackSummary, plan, completed, started: roundStartedAtRef.current,
         frameIndex: -1,
         totalFrames: playbackFrames.length,
       });
@@ -1112,7 +1071,7 @@ function App() {
               ? { ...current, frameIndex: index }
               : current
           );
-        }, scaledPreset.preRollMs + frameDelay * index);
+        }, plan?.frames[index] ?? scaledPreset.preRollMs + frameDelay * index);
         playbackTimersRef.current.push(timerId);
       });
 
@@ -1169,7 +1128,7 @@ function App() {
       playbackTimersRef.current.forEach((timerId) => window.clearTimeout(timerId));
       playbackTimersRef.current = [];
     };
-  }, [state.currentMatch, livePresentationMode, livePlaybackRate]);
+  }, [state.currentMatch, livePresentationMode, livePlaybackRate, liveLayoutMode]);
 
   const selectedTeam = state.teams.find((team) => team.id === state.selectedTeamId) ?? null;
   const archiveOptions = useMemo(() => buildArchiveOptions(state.matchHistory), [state.matchHistory]);
@@ -1216,14 +1175,18 @@ function App() {
     pushToast("Team saved.");
   };
 
-  const handleStartVeto = () => {
+  const handleStartVeto = (stream = false) => {
     const teamA = state.teams.find((team) => team.id === matchSetup.teamAId);
     const teamB = state.teams.find((team) => team.id === matchSetup.teamBId);
     if (!teamA || !teamB) {
       return;
     }
 
-    const match = createMatchFromSetup(teamA, teamB, matchSetup);
+    if (stream) {
+      setLiveLayoutMode("stream");
+      setLivePresentationMode("live");
+    }
+    const match = createMatchFromSetup(teamA, teamB, stream ? { ...matchSetup, speed: "live" } : matchSetup);
     dispatch({ type: "START_VETO", payload: match });
     pushToast("Veto started.");
   };
@@ -1391,7 +1354,10 @@ function App() {
                 roundProgress={roundProgress}
                 mobileSite={mobileSite}
                 layoutMode={effectiveLiveLayout}
-                onLayoutModeChange={setLiveLayoutMode}
+                onLayoutModeChange={(mode) => {
+                  setLiveLayoutMode(mode);
+                  if (mode === "stream") setLivePresentationMode("live");
+                }}
                 presentationMode={livePresentationMode}
                 onPresentationModeChange={setLivePresentationMode}
                 playbackRate={livePlaybackRate}
@@ -1478,7 +1444,7 @@ function App() {
           className="hidden"
           onChange={handleImport}
         />
-        <ToastStack toasts={toasts} onDismiss={(id) => setToasts((current) => current.filter((toast) => toast.id !== id))} />
+        {!(liveFocus && effectiveLiveLayout === "stream") && <ToastStack toasts={toasts} onDismiss={(id) => setToasts((current) => current.filter((toast) => toast.id !== id))} />}
         {confirmState && (
           <ConfirmModal
             title={confirmState.title}
@@ -2262,7 +2228,18 @@ function RatingBar({ value }) {
   );
 }
 
+const skillHints = {
+  Aim: ["Точность стрельбы и шанс хедшота", "Duel accuracy and headshots"],
+  "Game Sense": ["Чтение игры, особенно на фланге и ретейке", "Reads, especially on flanks and retakes"],
+  Clutch: ["Шанс выиграть дуэль последним в живых", "Duel odds when last alive"],
+  Utility: ["Запас гранат, урон и помощь флешками", "Grenade loadout, damage and flashes"],
+  "Entry Fragging": ["Первые дуэли и выходы на точку", "Opening duels and site entries"],
+  Consistency: ["Снижает разброс формы на карте и в дуэлях", "Reduces variation across maps and duels"],
+};
+
 function StatSlider({ label, value, onChange }) {
+  const { language } = useI18n();
+  const hint = skillHints[label]?.[language === "ru" ? 0 : 1];
   return (
     <label className="block">
       <div className="mb-1 flex items-center justify-between text-sm">
@@ -2287,6 +2264,7 @@ function StatSlider({ label, value, onChange }) {
           className="numbers w-16 rounded-lg border border-border bg-surface px-2 py-1 text-sm text-text"
         />
       </div>
+      {hint && <span className="mt-1 block text-xs text-muted">{hint}</span>}
     </label>
   );
 }
@@ -2844,15 +2822,15 @@ function MatchSetupView({ teams, setup, mobile = false, onSetupChange, onStartVe
         title={t("match_setup")}
         subtitle={ru ? "Выбери соперников, формат и скорость. Затем начнётся veto." : "Pick the lineups, format and speed, then start the veto."}
         action={
-          <button
-            type="button"
-            onClick={onStartVeto}
-            disabled={!canStartMatch}
-            className="primary-action"
-          >
-            <Play size={16} />
-            {t("start_veto")}
-          </button>
+          <div className="flex flex-wrap items-center gap-3">
+            {!mobile && <button type="button" disabled={!canStartMatch} onClick={() => onStartVeto(true)}
+              className="inline-flex items-center gap-2 rounded-lg border border-sky-300/50 bg-sky-300/10 px-4 py-3 font-semibold text-sky-200 disabled:opacity-40">
+              <Maximize size={16} />{ru ? "Запустить Stream" : "Start Stream"}
+            </button>}
+            <button type="button" onClick={() => onStartVeto()} disabled={!canStartMatch} className="primary-action">
+              <Play size={16} />{t("start_veto")}
+            </button>
+          </div>
         }
       >
         <div className={classNames("grid gap-6", mobile ? "grid-cols-1" : "grid-cols-2")}>
@@ -2979,6 +2957,23 @@ function MatchSetupView({ teams, setup, mobile = false, onSetupChange, onStartVe
                 ))}
               </div>
             </div>
+            <label className="block text-sm text-muted">
+              {ru ? "Stream · ориентир на карту" : "Stream · target per map"}
+              <select className="mt-2 block w-full rounded-xl border border-border bg-card p-2 text-text"
+                value={setup.streamMinutes ?? 10} onChange={e=>onSetupChange({...setup,streamMinutes:Number(e.target.value)})}>
+                {[5,10,15,20].map(n=><option key={n} value={n}>{n} {ru?"мин":"min"}</option>)}
+              </select>
+            </label>
+            <label className="block text-sm text-muted">
+              {setup.format==="BO1" ? (ru?"Карта":"Map") : (ru?"Пул карт":"Map pool")}
+              <select className="mt-2 block w-full rounded-xl border border-border bg-card p-2 text-text"
+                value={(setup.format==="BO1" ? setup.singleMap : setup.reserveFor) || ""}
+                onChange={e=>onSetupChange({...setup,[setup.format==="BO1"?"singleMap":"reserveFor"]:e.target.value})}>
+                <option value="">{setup.format==="BO1"?"Auto · Veto":(ru?"Основной пул":"Active pool")}</option>
+                {(setup.format==="BO1"?[...MAP_POOL,"Overpass"]:MAP_POOL).map(m=>
+                  <option key={m} value={m}>{setup.format==="BO1"?m:"− "+m+"   + Overpass"}</option>)}
+              </select>
+            </label>
             <label className="flex items-center gap-3 rounded-2xl border border-border bg-card/70 px-4 py-3 text-sm text-text">
               <input
                 type="checkbox"
@@ -2992,7 +2987,7 @@ function MatchSetupView({ teams, setup, mobile = false, onSetupChange, onStartVe
               />{ru ? "Подробные события" : "Show detailed logs"}</label>
           </div>
           <div className={classNames("mt-6 grid gap-4", mobile ? "grid-cols-2" : "grid-cols-3")}>
-            {MAP_POOL.map((map) => (
+            {(setup.format==="BO1" && setup.singleMap ? [setup.singleMap] : MAP_POOL.map(m=>setup.format!=="BO1" && setup.reserveFor===m ? "Overpass" : m)).map((map) => (
               <div key={map} className="rounded-2xl border border-border bg-card/60 p-4">
                 <div className="font-display text-2xl text-text">{map}</div>
                 <div className="mt-1 text-sm text-muted">
@@ -3569,33 +3564,25 @@ function LiveMatchView({
   if (layoutMode === "stream") {
     return (
       <StreamMatchView
+        playback={roundPlayback} progress={roundProgress} odds={currentExpectancyPoint?.teamA ?? 50}
         match={match}
         activeMap={activeMap}
         latestRound={latestRound}
         teamAPlayers={teamAPlayers}
         teamBPlayers={teamBPlayers}
-        teamAState={teamAState}
-        teamBState={teamBState}
-        roundClock={roundClock}
-        roundProgress={roundProgress}
-        roundClockLabel={roundClockLabel}
+        visibleEvents={roundTimelineEvents}
+        playing={Boolean(playbackSummary)}
         layoutMode={layoutMode}
         onLayoutModeChange={onLayoutModeChange}
         presentationMode={presentationMode}
         onPresentationModeChange={onPresentationModeChange}
-        currentPlaybackEvent={currentPlaybackEvent}
         killFeedEntries={killFeedEntries}
-        liveStatusLabel={liveStatusLabel}
-        playbackStepLabel={playbackStepLabel}
         playbackRate={playbackRate}
         onPlaybackRateChange={onPlaybackRateChange}
         soundDesignEnabled={soundDesignEnabled}
         onSoundDesignChange={onSoundDesignChange}
-        siteMode={siteMode}
-        onSiteModeChange={onSiteModeChange}
         radarMarkers={radarMarkers}
         latestRadarMarker={latestRadarMarker}
-        fullscreen={fullscreen}
       />
     );
   }
@@ -4285,516 +4272,228 @@ function OverlayLiveMatchView({
 }
 
 function StreamMatchView({
-  match,
-  activeMap,
-  latestRound,
-  teamAPlayers,
-  teamBPlayers,
-  teamAState,
-  teamBState,
-  roundClock,
-  roundProgress,
-  roundClockLabel,
-  layoutMode,
-  onLayoutModeChange,
-  presentationMode = "semi",
-  onPresentationModeChange,
-  currentPlaybackEvent = null,
-  killFeedEntries = [],
-  liveStatusLabel = null,
-  playbackStepLabel = null,
-  playbackRate = 1.25,
-  onPlaybackRateChange,
-  soundDesignEnabled = false,
-  onSoundDesignChange,
-  siteMode = "desktop",
-  onSiteModeChange,
-  radarMarkers = [],
-  latestRadarMarker = null,
-  fullscreen = false,
+  match, activeMap, latestRound, teamAPlayers, teamBPlayers, visibleEvents, playing,
+  layoutMode, onLayoutModeChange, presentationMode, onPresentationModeChange,
+  killFeedEntries, playbackRate, onPlaybackRateChange, soundDesignEnabled, onSoundDesignChange,
+  radarMarkers, latestRadarMarker, playback, progress, odds,
 }) {
-  const [radarExpanded, setRadarExpanded] = useState(false);
+  const { language } = useI18n();
+  const ru = language === "ru";
+  const [clean, setClean] = useState(false);
+  const [expanded, setExpanded] = useState(false);
+  useEffect(() => {
+    const keyboard = (event) => {
+      if (event.repeat || event.altKey || event.metaKey || event.ctrlKey) return;
+      if (event.code === "Escape") {
+        if (expanded) setExpanded(false);
+        else setClean(false);
+      }
+      if (event.code === "KeyF" && !expanded) setClean((value) => !value);
+    };
+    window.addEventListener("keydown", keyboard);
+    return () => window.removeEventListener("keydown", keyboard);
+  }, [expanded]);
 
-  const seriesA = match.seriesScore?.teamA ?? 0;
-  const seriesB = match.seriesScore?.teamB ?? 0;
-  const teamAAlive = teamAPlayers.filter((p) => p.alive).length;
-  const teamBAlive = teamBPlayers.filter((p) => p.alive).length;
-
-  const roundIdx = activeMap.roundNumber ?? 1;
-  const overtimeNumber = activeMap.overtimeNumber ?? 0;
-  const isOT = overtimeNumber > 0;
-  const REG_ROUNDS = 24; // MR12 → 12 rounds per side, 24 in regulation
-  const roundTotalLabel = isOT ? `OT${overtimeNumber}` : `${REG_ROUNDS}`;
-
-  const teamABank = teamAPlayers.reduce((sum, p) => sum + (p.money ?? 0), 0);
-  const teamBBank = teamBPlayers.reduce((sum, p) => sum + (p.money ?? 0), 0);
-
-  const roundTypeA = latestRound?.roundType?.teamA;
-  const roundTypeB = latestRound?.roundType?.teamB;
-  const bombPlanted = Boolean(latestRound?.bombPlanted);
-  const bombSite = latestRound?.plantSite ?? null;
-  const strategyLabel = latestRound?.strategy ?? (currentPlaybackEvent?.label ?? "Freeze time");
-
-  const captainAId = useMemo(() => teamAState?.players?.find((p) => p.isCaptain)?.id ?? null, [teamAState]);
-  const captainBId = useMemo(() => teamBState?.players?.find((p) => p.isCaptain)?.id ?? null, [teamBState]);
-
-  // Kill feed: show all entries from current round (not just 3).
-  // They scroll horizontally and animate in.
-  const roundKillFeed = killFeedEntries;
-
+  const plan = playback?.plan;
+  const movement = useMemo(()=>plan ? buildMovement(latestRound) : null,[plan,latestRound]);
+  const motion = movement && { movement, round:latestRound, plan, started:playback.started };
+  const ms = plan ? progress*plan.duration : 0;
+  const elapsed = plan ? streamTime(plan,ms) : 0;
+  const replay = plan?.decisive && ms>=plan.replayStart && ms<plan.replayEnd;
+  const intermission = playback?.completed && plan && ms>=plan.replayEnd;
+  const replayEvents = replay ? latestRound.timeline.filter(e=>e.elapsed<=elapsed) : null;
+  const inCombat=plan && latestRound.bursts?.find(b=>elapsed>=b.from && elapsed<=b.until);
+  const activeAreas = plan && (replay || !intermission) ?
+    (replayEvents ?? visibleEvents).filter(e=>e.pos && e.until>elapsed && e.elapsed<=elapsed) : [];
+  const displayedMarkers = replay ? buildRadarMarkers(replayEvents,activeMap.mapName) : radarMarkers;
+  const state = streamState(latestRound, visibleEvents, playing);
+  const replayFrame = replay && (replayEvents.at(-1)?.snapshot ?? latestRound.startLoadouts);
+  const feed = replay ? killFeedEntries.filter(e=>e.elapsed<=elapsed) : killFeedEntries;
+  const chance = replay ? buildExpectancySeries(latestRound,activeMap.mapName)[replayEvents.length]?.teamA ?? odds
+    : state.finished ? (state.winner==="teamA"?100:0) : odds;
+  const plant = (replayEvents ?? visibleEvents).find(e=>e.bombPlanted);
+  const bomb = replay ? plant?.plantSite : state.bomb;
+  const planting = !state.finished && movement?.plant && !plant && elapsed>=movement.plant.elapsed-3;
+  const clock = plan && (replay || !state.finished) ? Math.ceil(Math.max(0,(plant?.detonationAt??115)-elapsed)) : state.seconds;
+  const mvp = plan && state.finished && [...latestRound.playerRoundStats[state.winner]].sort((p,q)=>q.formScore-p.formScore)[0];
+  const score = state.score ?? activeMap.score;
+  const sides = latestRound?.sides ?? { teamA: activeMap.teamAState.side, teamB: activeMap.teamBState.side };
+  const teams = ["teamA", "teamB"].map((key, index) => {
+    const players = replayFrame ? replayFrame[key] : index ? teamBPlayers : teamAPlayers;
+    return {
+      key, team: match[key], players, economy:latestRound?.economy, side: sides[key], score: score[key],
+      bank: players.reduce((sum, player) => sum + player.money, 0),
+      alive: players.filter((p) => p.alive).length, series: match.seriesScore[key],
+      buy: roundTypeLabel(latestRound?.roundType[key]),
+    };
+  });
+  const [a, b] = teams;
+  const round = latestRound?.roundNumber ?? activeMap.roundNumber;
+  const title = round > 24 ? latestRound.displayRound : (ru ? "Раунд " : "Round ") + round + " / 24";
+  const latest = feed[0];
+  const winner = teams.find((team) => team.key === state.winner);
+  const clutch = teams.find((team) => team.alive === 1);
+  const reason = ru ? ({ "bomb exploded": "Взрыв", defuse: "Обезвреживание", time: "Время", elimination: "Ликвидация" })[latestRound?.reason]
+    : reasonLabel(latestRound?.reason);
+  const streak = latest && feed.filter(e=>e.killerId===latest.killerId).length;
+  const status = replay ? (ru?"Повтор · ":"Replay · ")+plan.decisive.killerNickname+"  /  "+plan.decisive.weaponLabel
+    : planting ? (ru?"Установка C4":"Planting C4")
+    : visibleEvents.at(-1)?.kind==="save" ? (ru?"Сохранение оружия":"Saving equipment")
+    : winner ? winner.team.tag + (ru ? " берут раунд" : " win the round") + "  /  " + reason
+    : state.defusing ? (ru ? "Обезвреживание" : "Defusing")
+    : state.bomb ? (ru ? "Бомба на " : "Bomb planted on ") + state.bomb
+    : visibleEvents.at(-1)?.kind==="timeout" ? (ru?"Тайм-аут":"Timeout")+" · "+match[latestRound.timeoutCalled].tag
+    : activeAreas.some(e=>e.kind!=="smoke") ? (ru?"Зажигательная · ":"Fire · ")+activeAreas.findLast(e=>e.kind!=="smoke").site
+    : activeAreas.some(e=>e.kind==="smoke") && visibleEvents.at(-1)?.kind==="smoke" ? (ru?"Дым · ":"Smoke · ")+visibleEvents.at(-1).zone
+    : state.strategy ?? (plan ? (ru?"Выход со спавна":"Deployment") : (ru?"Закупка":"Freeze time"));
+  const assets = RADAR_ASSETS[activeMap.mapName];
+  const level = inCombat && assets.lower ? inCombat.a.level
+    : bomb && assets.lower ? (bomb === "B" ? "lower" : "upper")
+    : displayedMarkers.at(-1)?.level ?? "upper";
+  const levels = assets.lower ? [level, level === "lower" ? "upper" : "lower"] : ["upper"];
   return (
-    <div
-      className={classNames(
-        "grid min-h-0 overflow-hidden",
-        fullscreen ? "h-[100dvh] gap-1 px-1 py-1" : "h-[calc(100vh-100px)] gap-1.5 sm:gap-2"
-      )}
-      style={{
-        gridTemplateRows: "auto minmax(0,1fr) auto",
-      }}
-    >
-      {/* ---- TOP BAR ---- */}
-      <StreamTopBar
-        match={match}
-        activeMap={activeMap}
-        latestRound={latestRound}
-        liveStatusLabel={liveStatusLabel}
-        playbackStepLabel={playbackStepLabel}
-        roundClockLabel={roundClockLabel}
-        roundClock={roundClock}
-        seriesA={seriesA}
-        seriesB={seriesB}
-        teamAAlive={teamAAlive}
-        teamBAlive={teamBAlive}
-        teamAState={teamAState}
-        teamBState={teamBState}
-        roundIdx={roundIdx}
-        roundTotalLabel={roundTotalLabel}
-        isOT={isOT}
-      />
-
-      {/* ---- MIDDLE: 3 columns ---- */}
-      <div
-        className={classNames(
-          "grid min-h-0 overflow-hidden",
-          fullscreen ? "grid-cols-[140px_minmax(0,1fr)_140px] gap-1"
-            : "grid-cols-[minmax(220px,300px)_minmax(0,1fr)_minmax(220px,300px)] gap-1.5 sm:gap-2"
-        )}
-      >
-        <StreamTeamColumn
-          team={match.teamA}
-          players={teamAPlayers}
-          side={teamAState.side}
-          captainId={captainAId}
-          score={activeMap.score.teamA}
-          fullscreen={fullscreen}
-        />
-
-        {/* Center: control bar + radar + kill feed strip */}
-        <div className="grid min-h-0 grid-rows-[auto_minmax(0,1fr)] gap-2 overflow-hidden">
-          <div className={classNames("panel flex flex-wrap items-center justify-between gap-2", fullscreen ? "rounded-none border-x-0 px-2 py-1" : "rounded-2xl px-3 py-2")}>
-            <div className="flex flex-wrap items-center gap-2">
-              <SiteModeSwitch siteMode={siteMode} onChange={onSiteModeChange} compact />
-              <LayoutModeSwitch layoutMode={layoutMode} onChange={onLayoutModeChange} compact />
+    <section className="cast" data-clean={clean} aria-label="Stream">
+      {!clean && <div className="cast-tools">
+        <LayoutModeSwitch compact layoutMode={layoutMode} onChange={onLayoutModeChange} />
+        <PresentationModeSwitch mode={presentationMode} onChange={onPresentationModeChange} />
+        {plan ? <small>≈ {match.streamMinutes ?? 10} {ru?"мин / карта":"min / map"}</small>
+          : <PlaybackSpeedSwitch compact value={playbackRate} onChange={onPlaybackRateChange} />}
+        <SoundDesignSwitch enabled={soundDesignEnabled} onToggle={onSoundDesignChange} />
+        <button type="button" className="cast-clean" onClick={() => setClean(true)}>
+          <Maximize size={15} />{ru ? "Чистый эфир" : "Clean feed"} · F
+        </button>
+      </div>}
+      {clean && <button type="button" className="cast-exit" onClick={() => setClean(false)}>
+        {ru ? "Управление" : "Controls"} · Esc
+      </button>}
+      <header className="cast-board">
+        <StreamTeam team={a} />
+        <div className="cast-clock" data-bomb={Boolean(bomb)} data-danger={clock <= 10}>
+          <small>{title}</small>
+          <strong>{bomb && <Bomb size={24} />}{formatRoundClock(clock)}</strong>
+          <div><b data-side={a.side}>{a.alive}</b> vs <b data-side={b.side}>{b.alive}</b></div>
+          <i style={{ width: (clock / (bomb ? 40 : 115)) * 100 + "%" }} />
+        </div>
+        <StreamTeam team={b} />
+      </header>
+      <div className="cast-stage">
+        <StreamRoster data={a} latest={latest} feed={feed} />
+        <div className="cast-center">
+          <div className="cast-meta">
+            <strong>{activeMap.mapName}</strong>
+            <div className="cast-odds">
+              <b data-side={a.side}>{chance}%</b>
+              <div data-side={b.side}><i data-side={a.side} style={{width:chance+"%"}}/></div>
+              <b data-side={b.side}>{100-chance}%</b>
             </div>
-            <div className="flex flex-wrap items-center justify-end gap-2">
-              <PresentationModeSwitch mode={presentationMode} onChange={onPresentationModeChange} />
-              <PlaybackSpeedSwitch value={playbackRate} onChange={onPlaybackRateChange} compact />
-              <SoundDesignSwitch enabled={soundDesignEnabled} onToggle={onSoundDesignChange} />
-              <button
-                type="button"
-                onClick={() => setRadarExpanded(true)}
-                className="rounded-xl border border-accent/40 bg-accent/10 px-3 py-1.5 text-[11px] uppercase tracking-[0.16em] text-accent transition hover:border-accent hover:bg-accent/15"
-                aria-label="Open radar in expanded view"
-              >
-                Expand
-              </button>
-            </div>
+            <span className="cast-history">{activeMap.rounds.slice(-12).map(r=>
+              <i key={r.roundNumber} data-side={r.winnerSide} title={r.displayRound+" · "+match[r.winnerKey].tag}/>)}</span>
+            <span className="cast-live">{replay ? "Replay" : playing ? "Live" : "Semi-live"}</span>
           </div>
-
-          <div className="grid min-h-0 grid-cols-[minmax(0,1fr)_140px] gap-2 overflow-hidden">
-            {/* Radar */}
-            <div className={classNames("panel min-h-0 overflow-hidden flex flex-col", fullscreen ? "rounded-none border-x-0 p-1.5" : "rounded-2xl p-2.5")}>
-              <div className="mb-1 flex items-center justify-between px-1">
-                <div className="font-display text-xs uppercase tracking-[0.2em] text-muted">
-                  Radar · {activeMap.mapName}
-                </div>
-                <div className="numbers text-[11px] text-accent">
-                  {latestRadarMarker?.clock ? `Last frag ${latestRadarMarker.clock}` : "Awaiting first frag"}
-                </div>
+          <div className="cast-radar" onDoubleClick={() => !clean && setExpanded(true)}>
+            {levels.map((floor, i) => (
+              <div key={floor} className={i ? "cast-inset" : "cast-floor"}>
+                <RadarImageStage src={assets[floor]} alt={activeMap.mapName + " " + floor}
+                  mapName={activeMap.mapName} level={floor} sideLookup={sides}
+                  motion={motion} markers={displayedMarkers.filter((marker) => marker.level === floor)}
+                  bombSite={bomb} label={assets.lower ? floor : null} compact={Boolean(i)} />
               </div>
-              <div className="min-h-0 h-full">
-                <RadarPanel
-                  mapName={activeMap.mapName}
-                  markers={radarMarkers}
-                  latestMarker={latestRadarMarker}
-                  sideLookup={{ teamA: teamAState.side, teamB: teamBState.side }}
-                  compact
-                  showSidebar={false}
-                  showSummary={false}
-                />
-              </div>
+            ))}
+            <div className="cast-utility">
+              {activeAreas.map(e=>{
+                const smoke=e.kind==="smoke";
+                return <span key={e.id} data-kind={smoke?"smoke":"fire"}>
+                  {smoke?<Cloud size={15}/>:<Flame size={15}/>}
+                  <span>{smoke ? (ru?"Дым":"Smoke") : (ru?"Огонь":"Fire")}</span>
+                  <b>{e.site}</b><time>{Math.ceil(e.until-elapsed)}{ru?"с":"s"}</time>
+                </span>;
+              })}
             </div>
-
-            {/* Vertical kill feed — right side of center column */}
-            <div className={classNames("panel flex min-h-0 flex-col overflow-hidden", fullscreen ? "rounded-none border-x-0 px-1.5 py-1" : "rounded-2xl px-2 py-1.5")}>
-              <div className="mb-1.5 shrink-0 text-center text-[10px] uppercase tracking-[0.18em] text-muted">Feed</div>
-              <div className="flex min-h-0 flex-1 flex-col gap-1 overflow-y-auto scrollbar-thin" style={{ scrollbarWidth: "thin" }}>
-                {roundKillFeed.length === 0 ? (
-                  <div className="text-[11px] text-muted">No frags yet.</div>
-                ) : (
-                  roundKillFeed.slice().reverse().map((entry, idx) => {
-                    const isLatest = idx === 0;
-                    return (
-                      <div
-                        key={entry.id}
-                        className={classNames(
-                          "stream-killfeed-item flex flex-col gap-0.5 rounded-lg border px-2 py-1.5",
-                          entry.victimSide === "CT" ? "border-sky-500/25 bg-sky-500/10" : "border-accent/25 bg-accent/10",
-                          isLatest && "stream-killfeed-latest"
-                        )}
-                        style={{ animationDelay: `${idx * 50}ms` }}
-                      >
-                        <div className="flex items-center justify-between">
-                          <span className="numbers text-[9px] text-muted">{entry.clock}</span>
-                          {entry.headshot && <span className="text-[8px] font-bold text-red-400">HS</span>}
-                        </div>
-                        <div className="flex items-center gap-1">
-                          <span className="truncate text-[11px] font-semibold text-text">{entry.killerNickname ?? "—"}</span>
-                        </div>
-                        <div className="flex items-center justify-between gap-1">
-                          <span className={classNames("rounded px-1 py-0.5 text-[8px] uppercase tracking-[0.12em]", entry.victimSide === "CT" ? "bg-sky-500/20 text-sky-300" : "bg-accent/20 text-accent")}>
-                            {entry.weaponLabel ?? "UTIL"}
-                          </span>
-                          <span className="truncate text-[10px] text-muted">→ {entry.victimNickname ?? "—"}</span>
-                        </div>
-                      </div>
-                    );
-                  })
-                )}
-              </div>
+            {winner && plan && !replay && !intermission && <div className="cast-win" data-side={winner.side}>
+              <small>{reason} · {score.teamA} – {score.teamB}</small>
+              <strong>{winner.team.tag} {ru?"берут раунд":"win the round"}</strong>
+              <div>★ {mvp.nickname} &nbsp; {mvp.kills===5?"ACE":mvp.kills+"K"} · {mvp.damage} DMG</div>
+              {!playback.completed && ![12,24].includes(round) && !(round>24 && round%3===0) && <small>{ru?"Цена закупки":"Buy cost"} &nbsp; {a.team.tag} {formatMoney(a.economy.nextBuy.teamA)} &nbsp; / &nbsp; {b.team.tag} {formatMoney(b.economy.nextBuy.teamB)}</small>}
+            </div>}
+            {replay && <div className="cast-replay">↺ &nbsp; {ru?"Повтор":"Replay"}</div>}
+            {!clean && <button type="button" aria-label="Expand radar" onClick={() => setExpanded(true)}><Maximize size={16} /></button>}
+          </div>
+          <div className="cast-status" data-side={winner?.side} data-bomb={Boolean(bomb)}>
+            <strong>{status}</strong>
+            {!winner && clutch && <span>{a.alive === b.alive ? "1 v 1" :
+              (clutch.players.find((p) => p.alive)?.nickname + "  1 v " + Math.max(a.alive, b.alive))}</span>}
+            {!winner && !clutch && latest && <span>{streak>1 ? latest.killerNickname+" · "+(streak===5?"ACE":streak+"K") : latest.zoneLabel}</span>}
+            {winner && latestRound.clutch && <span>{latestRound.clutch.nickname} · 1 v {latestRound.clutch.size}</span>}
+          </div>
+        </div>
+        <StreamRoster data={b} latest={latest} feed={feed} />
+      </div>
+      <footer className="cast-feed">
+        <div className="cast-feed-title"><Crosshair size={18} />{ru ? "Фраги" : "Kill feed"}</div>
+        {!latest && <span>{inCombat ? (ru?"Перестрелка":"Engaged") :
+          ru ? "Ожидание первого фрага" : "Waiting for first kill"}</span>}
+        {feed.slice(0, 3).map((kill) => (
+          <div className="cast-frag" key={kill.id}>
+            <div><b data-side={sides[kill.killerTeamKey]}>{kill.killerNickname}</b>
+              <em>{kill.weaponLabel}{kill.headshot ? " · HS" : ""}</em>
+              <b data-side={kill.victimSide}>{kill.victimNickname}</b>
             </div>
+            <small>{kill.clock} · {kill.zoneLabel}
+              {kill.traded ? "  /  TRADE" : kill.openingKill ? "  /  OPEN" : ""}</small>
           </div>
-        </div>
-
-        <StreamTeamColumn
-          team={match.teamB}
-          players={teamBPlayers}
-          side={teamBState.side}
-          captainId={captainBId}
-          score={activeMap.score.teamB}
-          reverse
-          fullscreen={fullscreen}
-        />
-      </div>
-
-      {/* ---- BOTTOM BAR ---- */}
-      <StreamBottomBar
-        match={match}
-        latestRound={latestRound}
-        strategyLabel={strategyLabel}
-        roundTypeA={roundTypeA}
-        roundTypeB={roundTypeB}
-        teamABank={teamABank}
-        teamBBank={teamBBank}
-        bombPlanted={bombPlanted}
-        bombSite={bombSite}
-        teamAState={teamAState}
-        teamBState={teamBState}
-        fullscreen={fullscreen}
-      />
-
-      {radarExpanded && (
-        <RadarExpandedModal
-          mapName={activeMap.mapName}
-          markers={radarMarkers}
-          latestMarker={latestRadarMarker}
-          sideLookup={{ teamA: teamAState.side, teamB: teamBState.side }}
-          onClose={() => setRadarExpanded(false)}
-        />
-      )}
-    </div>
-  );
-}
-
-function StreamTopBar({
-  match,
-  activeMap,
-  latestRound,
-  liveStatusLabel,
-  playbackStepLabel,
-  roundClockLabel,
-  roundClock,
-  seriesA,
-  seriesB,
-  teamAAlive,
-  teamBAlive,
-  teamAState,
-  teamBState,
-  roundIdx,
-  roundTotalLabel,
-  isOT,
-}) {
-  const toneA = sideToneClasses(teamAState.side);
-  const toneB = sideToneClasses(teamBState.side);
-
-  return (
-    <div className="panel glass flex items-stretch justify-between gap-3 overflow-hidden rounded-2xl px-3 py-2">
-      {/* Team A block */}
-      <div className="flex min-w-0 flex-1 items-center gap-3">
-        <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-border bg-surface">
-          {renderLogo(match.teamA.logo, match.teamA.tag.slice(0, 1))}
-        </div>
-        <div className="min-w-0 flex-1">
-          <div className="flex items-center gap-2">
-            <div className="truncate font-display text-base text-text sm:text-lg">{match.teamA.tag}</div>
-            <span className={classNames("rounded-full border px-2 py-0.5 text-[9px] uppercase tracking-[0.18em]", toneA.border, toneA.bg, toneA.text)}>
-              {teamAState.side}
-            </span>
-          </div>
-          <div className="mt-0.5 flex items-center gap-2 text-[10px] uppercase tracking-[0.18em] text-muted">
-            <span>Series <span className="numbers text-text">{seriesA}</span></span>
-            <span aria-hidden>·</span>
-            <span className={classNames("numbers", teamAAlive >= 3 ? "text-emerald-300" : teamAAlive > 0 ? "text-accent" : "text-danger")}>
-              {teamAAlive} alive
-            </span>
-          </div>
-        </div>
-        <div className="shrink-0 text-right">
-          <div className="numbers text-3xl text-accent sm:text-4xl">{activeMap.score.teamA}</div>
-        </div>
-      </div>
-
-      {/* Center meta */}
-      <div className="flex min-w-[160px] flex-col items-center justify-center gap-0.5 border-x border-border px-3 text-center">
-        <div className="font-display text-base text-accent sm:text-lg">{activeMap.mapName}</div>
-        <div className="text-[10px] uppercase tracking-[0.18em] text-muted">
-          R<span className="numbers text-text">{roundIdx}</span>/{roundTotalLabel}
-          {isOT && <span className="ml-1 text-accent">OT</span>}
-        </div>
-        <div className={classNames("numbers text-xl sm:text-2xl", roundClock <= 10 ? "text-red-400" : "text-text")}>
-          {roundClockLabel}
-        </div>
-        <div className="hidden text-[10px] uppercase tracking-[0.16em] text-muted sm:block">
-          {liveStatusLabel ?? "Stream"}{playbackStepLabel ? ` · ${playbackStepLabel}` : ""}
-        </div>
-      </div>
-
-      {/* Team B block */}
-      <div className="flex min-w-0 flex-1 flex-row-reverse items-center gap-3 text-right">
-        <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-border bg-surface">
-          {renderLogo(match.teamB.logo, match.teamB.tag.slice(0, 1))}
-        </div>
-        <div className="min-w-0 flex-1">
-          <div className="flex items-center justify-end gap-2">
-            <span className={classNames("rounded-full border px-2 py-0.5 text-[9px] uppercase tracking-[0.18em]", toneB.border, toneB.bg, toneB.text)}>
-              {teamBState.side}
-            </span>
-            <div className="truncate font-display text-base text-text sm:text-lg">{match.teamB.tag}</div>
-          </div>
-          <div className="mt-0.5 flex items-center justify-end gap-2 text-[10px] uppercase tracking-[0.18em] text-muted">
-            <span className={classNames("numbers", teamBAlive >= 3 ? "text-emerald-300" : teamBAlive > 0 ? "text-accent" : "text-danger")}>
-              {teamBAlive} alive
-            </span>
-            <span aria-hidden>·</span>
-            <span>Series <span className="numbers text-text">{seriesB}</span></span>
-          </div>
-        </div>
-        <div className="shrink-0 text-left">
-          <div className="numbers text-3xl text-ct sm:text-4xl">{activeMap.score.teamB}</div>
-        </div>
-      </div>
-    </div>
-  );
-}
-
-function StreamTeamColumn({ team, players, side, captainId, score, reverse = false, fullscreen = false }) {
-  const tone = sideToneClasses(side);
-  const totalMoney = players.reduce((sum, p) => sum + (p.money ?? 0), 0);
-
-  return (
-    <section className={classNames("panel min-h-0 overflow-hidden", fullscreen ? "rounded-none border-x-0 p-1.5" : "rounded-2xl p-2")}>
-      <div className={classNames("mb-2 flex items-center justify-between rounded-xl border px-2 py-1.5", tone.border, tone.bg, reverse && "flex-row-reverse text-right")}>
-        <div className="min-w-0">
-          <div className="truncate font-display text-sm text-text sm:text-base">{team.tag}</div>
-          <div className="text-[9px] uppercase tracking-[0.18em] text-muted">{side}-Side</div>
-        </div>
-        <div className={classNames("text-right", reverse && "text-left")}>
-          <div className="numbers text-xl text-text sm:text-2xl">{score}</div>
-          <div className="numbers text-[10px] text-muted">{formatMoney(totalMoney)}</div>
-        </div>
-      </div>
-      <div className={classNames("grid min-h-0 flex-1 gap-1.5", fullscreen ? "grid-rows-5" : "grid-rows-5")}>
-        {players.map((player) => (
-          <StreamPlayerRow
-            key={player.id}
-            player={player}
-            side={side}
-            isCaptain={player.id === captainId}
-            reverse={reverse}
-            fullscreen={fullscreen}
-          />
         ))}
-      </div>
+      </footer>
+      {intermission && <MapBreak match={playback.completed} ru={ru} />}
+      {expanded && <RadarExpandedModal motion={motion} mapName={activeMap.mapName} markers={displayedMarkers}
+        latestMarker={latestRadarMarker} sideLookup={sides} onClose={() => setExpanded(false)} />}
     </section>
   );
 }
 
-function StreamPlayerRow({ player, side, isCaptain = false, reverse = false, fullscreen = false }) {
-  const tone = sideToneClasses(side);
-  const moneyTone =
-    player.money > 2000 ? "text-emerald-300" : player.money >= 1000 ? "text-accent" : "text-danger";
-  const armorLabel = player.armor ? (player.helmet ? "K+H" : "K") : null;
-  const dead = !player.alive;
-
+function StreamTeam({ team: data }) {
+  const { key, team, side, score, series, alive } = data;
   return (
-    <div
-      className={classNames(
-        "flex min-h-0 flex-col justify-center rounded-xl border px-2 py-1.5",
-        dead ? "border-border bg-surface/50 opacity-70" : classNames(tone.border, "bg-card/80")
-      )}
-    >
-      {/* Row 1: nickname + weapon */}
-      <div className={classNames("flex items-center justify-between gap-1.5", reverse && "flex-row-reverse text-right")}>
-        <div className="flex min-w-0 items-center gap-1.5">
-          {isCaptain && (
-            <span
-              title="Captain"
-              className="flex h-4 w-4 shrink-0 items-center justify-center rounded-full border border-accent/40 bg-accent/10 text-accent"
-            >
-              <Target size={10} />
-            </span>
-          )}
-          <div className="truncate font-display text-xs text-text sm:text-sm">{player.nickname}</div>
-        </div>
-        <span
-          className={classNames(
-            "shrink-0 rounded px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-[0.12em]",
-            weaponBadgeClasses(player.weaponType)
-          )}
-        >
-          {player.weaponLabel ?? "—"}
-        </span>
+    <div className="cast-team" data-side={side} data-reverse={key === "teamB"}>
+      <div className="cast-logo">{renderLogo(team.logo, team.tag.slice(0, 2))}</div>
+      <div className="cast-name">
+        <strong>{team.name}</strong>
+        <div>{side} <span>{Array.from({ length: 5 }, (_, i) => <i key={i} data-on={i < alive} />)}</span></div>
       </div>
-
-      {/* Row 2: role + K/D/A + ADR + money + armor */}
-      <div className={classNames("mt-1 flex items-center justify-between gap-1.5 text-[10px]", reverse && "flex-row-reverse text-right")}>
-        <div className="flex items-center gap-1.5 text-muted">
-          <span className="rounded border border-border bg-surface/60 px-1 py-0.5 uppercase tracking-[0.12em] text-text">
-            {shortRoleLabel(player.role)}
-          </span>
-          <span className="numbers text-text" title="Kills / Deaths / Assists">
-            {player.kills ?? 0}/{player.deaths ?? 0}/{player.assists ?? 0}
-          </span>
-        </div>
-        <div className="flex items-center gap-1.5">
-          <span className="numbers text-muted" title="ADR">
-            {(player.adr ?? 0).toFixed(0)} ADR
-          </span>
-          {armorLabel && (
-            <span
-              title="Armor"
-              className="flex items-center gap-0.5 rounded border border-border bg-surface/60 px-1 py-0.5 text-[9px] uppercase tracking-[0.12em] text-muted"
-            >
-              <Shield size={9} /> {armorLabel}
-            </span>
-          )}
-          <span className={classNames("numbers font-semibold", moneyTone)}>${player.money ?? 0}</span>
-        </div>
-      </div>
-
-      {/* Row 3: HP bar */}
-      <div className="mt-1 flex items-center gap-1.5">
-        {dead ? (
-          <div className="flex-1 rounded border border-danger/30 bg-danger/10 px-1.5 py-0.5 text-center text-[9px] uppercase tracking-[0.18em] text-danger">
-            Eliminated
-          </div>
-        ) : (
-          <>
-            <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-surface">
-              <div
-                className={classNames("h-full rounded-full transition-all", tone.bar)}
-                style={{ width: `${Math.max(2, (player.hp ?? 0))}%` }}
-              />
-            </div>
-            <span className="numbers w-7 shrink-0 text-right text-[10px] text-text">{player.hp ?? 0}</span>
-          </>
-        )}
-      </div>
+      <div className="cast-series"><small>Maps</small><b>{series}</b></div>
+      <strong className="cast-score">{score}</strong>
     </div>
   );
 }
 
-function StreamBottomBar({
-  match,
-  latestRound,
-  strategyLabel,
-  roundTypeA,
-  roundTypeB,
-  teamABank,
-  teamBBank,
-  bombPlanted,
-  bombSite,
-  teamAState,
-  teamBState,
-  fullscreen = false,
-}) {
-  const segments = [
-    {
-      key: "strategy",
-      label: "Round Call",
-      value: strategyLabel,
-      tone: "text-text",
-    },
-    {
-      key: "typeA",
-      label: `${match.teamA.tag} Buy`,
-      value: roundTypeLabel(roundTypeA).toUpperCase(),
-      tone: "text-accent",
-    },
-    {
-      key: "typeB",
-      label: `${match.teamB.tag} Buy`,
-      value: roundTypeLabel(roundTypeB).toUpperCase(),
-      tone: "text-ct",
-    },
-    {
-      key: "bankA",
-      label: `${match.teamA.tag} Bank`,
-      value: formatMoney(teamABank),
-      tone: teamABank > 20000 ? "text-emerald-300" : teamABank >= 10000 ? "text-accent" : "text-danger",
-    },
-    {
-      key: "bankB",
-      label: `${match.teamB.tag} Bank`,
-      value: formatMoney(teamBBank),
-      tone: teamBBank > 20000 ? "text-emerald-300" : teamBBank >= 10000 ? "text-accent" : "text-danger",
-    },
-    {
-      key: "bomb",
-      label: "Bomb",
-      value: bombPlanted ? `Planted ${bombSite ?? ""}`.trim() : "Not planted",
-      tone: bombPlanted ? "text-danger" : "text-muted",
-    },
-  ];
-
+function StreamRoster({ data, latest, feed }) {
+  const { team, key, side, players, bank, buy } = data;
   return (
-    <div className={classNames("panel glass overflow-hidden rounded-2xl", fullscreen ? "px-2 py-1" : "px-3 py-2")}>
-      <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-3 lg:grid-cols-6">
-        {segments.map((seg) => (
-          <div
-            key={seg.key}
-            className={classNames(
-              "rounded-xl border border-border bg-surface/60 px-2 py-1.5",
-              seg.key === "bomb" && bombPlanted && "border-danger/40 bg-danger/10"
-            )}
-          >
-            <div className="truncate text-[9px] uppercase tracking-[0.18em] text-muted">{seg.label}</div>
-            <div className={classNames("mt-0.5 truncate text-xs font-semibold sm:text-sm", seg.tone)}>
-              {seg.value || "—"}
+    <div className="cast-roster" data-side={side} data-reverse={key === "teamB"}>
+      <div className="cast-bank"><b>{team.tag} &nbsp; / &nbsp; {buy}</b><span>{formatMoney(bank)}</span></div>
+      {players.map((player,index) => {
+        const kills = feed.filter((kill) => kill.killerId === player.id).length;
+        return (
+          <div key={player.id} className="cast-player" data-dead={!player.alive} data-hot={latest?.killerId === player.id}>
+            <div className="cast-row">
+              <i className="cast-number">{index+(key==="teamA"?1:6)}</i>
+              <strong>{player.nickname}</strong>
+              {data.economy?.hero?.[key]===player.id ? <em>HERO</em> :
+                data.economy?.drops?.[key]?.some(d=>d.to===player.id) && <em>↓</em>}
+              {kills > 0 && <em>{kills}K</em>}
+              <b>{player.alive ? player.weaponLabel : <Skull size={18} />}</b>
             </div>
+            <div className="cast-details">
+              <span>{team.players.find((p) => p.id === player.id)?.isCaptain ? "★ " : ""}{shortRoleLabel(player.role)}</span>
+              <span>{player.kills} / {player.deaths}</span>
+              {Math.abs(player.confidence)>.2 && <span style={{color:player.confidence>0?"#6ce6bd":"#ff9484"}}>{player.confidence>0?"▲":"▼"}</span>}
+              {player.alive && player.armor && <Shield size={14} fill={player.helmet ? "currentColor" : "none"} />}
+              {player.alive && player.defuseKit && <span>KIT</span>}
+              <span>{formatMoney(player.money)}</span>
+            </div>
+            <div className="cast-health"><div><i style={{ width: player.hp + "%" }} /></div><b>{player.hp}</b></div>
           </div>
-        ))}
-      </div>
+        );
+      })}
     </div>
   );
 }
@@ -5953,9 +5652,11 @@ function RadarImageStage({
   compact = false,
   expanded = false,
   label = "Upper",
+  bombSite = null, motion = null,
 }) {
   const areaRef = useRef(null);
   const viewBox = getRadarViewBox(mapName, level);
+  const bomb = bombSite && spawnInRadarRegion(resolveRadarPosition(mapName, "site", bombSite), "plant", mapName);
   const [imageFrame, setImageFrame] = useState({ left: 0, top: 0, width: 0, height: 0 });
 
   useLayoutEffect(() => {
@@ -6028,6 +5729,18 @@ function RadarImageStage({
             viewBox={viewBox}
           />
         ))}
+        {bomb?.positioned && bomb.level === level && <div className="cast-bomb" style={{
+          left: ((bomb.x - viewBox.left) / viewBox.width) * 100 + "%",
+          top: ((bomb.y - viewBox.top) / viewBox.height) * 100 + "%",
+        }}><Bomb size={14} />{bombSite}</div>}
+        {motion && <Observer motion={motion} view={viewBox} frame={imageFrame} level={level} />}
+        {!motion && markers.filter((m) => m.recent && m.origin && m.positioned).map((m) => (
+          <svg key={m.id} className="cast-path" aria-hidden="true"
+            viewBox={[viewBox.left, viewBox.top, viewBox.width, viewBox.height].join(" ")}>
+            <line x1={m.origin.x} y1={m.origin.y} x2={m.displayX} y2={m.displayY} />
+            <circle cx={m.origin.x} cy={m.origin.y} r=".006" />
+          </svg>
+        ))}
         {markers.map((marker) => (
           <RadarDeathMarker
             key={marker.id}
@@ -6040,14 +5753,15 @@ function RadarImageStage({
           />
         ))}
       </div>
-      <div className="pointer-events-none absolute left-3 top-3 rounded-full border border-border bg-surface/80 px-2 py-1 text-[10px] uppercase tracking-[0.18em] text-muted">
+      {label && <div className="pointer-events-none absolute left-3 top-3 rounded-full border border-border bg-surface/80 px-2 py-1 text-[10px] uppercase tracking-[0.18em] text-muted">
         {label}
-      </div>
+      </div>}
     </div>
   );
 }
 
 function RadarPanel({
+  motion = null,
   mapName,
   markers,
   latestMarker,
@@ -6105,7 +5819,7 @@ function RadarPanel({
               alt={`${mapName} radar`}
               mapName={mapName}
               level="upper"
-              markers={upperMarkers}
+              motion={motion} markers={upperMarkers}
               sideLookup={sideLookup}
               compact={compact}
               expanded={expanded}
@@ -6128,7 +5842,7 @@ function RadarPanel({
                 alt={`${mapName} lower radar`}
                 mapName={mapName}
                 level="lower"
-                markers={lowerMarkers}
+                motion={motion} markers={lowerMarkers}
                 sideLookup={sideLookup}
                 compact
                 expanded={expanded}
@@ -6229,7 +5943,7 @@ function RadarDeathMarker({ marker, victimSide, compact = false, expanded = fals
       <div
         className={classNames(
           "rounded-full border border-white/10 bg-black/45 backdrop-blur-sm",
-          marker.recent ? "scale-110" : "opacity-80"
+          marker.recent ? "scale-110 cast-recent" : "opacity-80"
         )}
       >
         <X
@@ -6282,7 +5996,7 @@ function RadarHeatmapMarker({ cluster, compact = false, expanded = false, imageF
   );
 }
 
-function RadarExpandedModal({ mapName, markers, latestMarker, sideLookup, onClose }) {
+function RadarExpandedModal({ motion = null, mapName, markers, latestMarker, sideLookup, onClose }) {
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-6 backdrop-blur-md">
       <div className="panel flex h-[92vh] w-[min(1520px,96vw)] flex-col rounded-3xl p-5">
@@ -6301,7 +6015,7 @@ function RadarExpandedModal({ mapName, markers, latestMarker, sideLookup, onClos
           </button>
         </div>
         <div className="min-h-0 flex-1">
-          <RadarPanel
+          <RadarPanel motion={motion}
             mapName={mapName}
             markers={markers}
             latestMarker={latestMarker}

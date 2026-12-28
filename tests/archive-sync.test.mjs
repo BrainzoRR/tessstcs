@@ -93,3 +93,29 @@ test('cross-tab tombstones do not continually rewrite storage', () => {
   assert.ok(writes < 4);
   assert.ok(JSON.parse(disk.getItem(OUTBOX_KEY)).deletedIds.includes('a'));
 });
+
+test('incomplete pagination never merges or triggers uploads and can be retried', async () => {
+  let fail = true;
+  const merged = [];
+  const { queue, states } = setup({
+    initialEntries: [entry('local')],
+    onMerge: entries => merged.push(entries),
+    request: async (url, init) => {
+      assert.equal(init.method, undefined);
+      if (url === '/api/matches?paged=1') return {
+        ok: true, json: async () => ({ entries: [entry('a/b')], nextCursor: 'a/b' }),
+      };
+      assert.equal(url, '/api/matches?paged=1&after=a%2Fb');
+      if (fail) return { ok: false, status: 500 };
+      return response([entry('local', { date: '2026-02-01T00:00:00Z' })]);
+    },
+  });
+  await queue.flush();
+  assert.equal(merged.length, 0);
+  assert.deepEqual(queue.snapshot().operations, {});
+  assert.equal(states.at(-1).state, 'error');
+  fail = false;
+  await queue.flush();
+  assert.equal(states.at(-1).state, 'synced');
+  assert.deepEqual(merged[0].map(e => e.id), ['local', 'a/b']);
+});

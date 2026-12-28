@@ -1,6 +1,7 @@
 // Server-side helpers to convert between the app's MatchHistoryEntry shape
 // (used by archiveStats.js) and the Prisma MatchRecord row.
 
+import { slimEntryForSync } from "./archivePayload.js";
 import { validateHistoryEntry } from "./historyValidation.js";
 
 interface MatchHistoryEntryInput {
@@ -22,67 +23,7 @@ interface MatchHistoryEntryInput {
 export function entryToRow(entry: MatchHistoryEntryInput) {
   const error = validateHistoryEntry(entry);
   if (error) throw new TypeError(error);
-  const rawData = entry.data as Record<string, any>;
-
-  // Strip heavy fields before serializing to avoid Vercel's 4.5MB request
-  // body limit. We keep enough data for Analyst Desk (expectancy curves,
-  // round swings, player form board) and heatmaps (death markers via
-  // timeline zone/site metadata), while stripping the truly heavy parts:
-  // - teamAPlayers/teamBPlayers: full live-state player objects (2.5MB)
-  // - logs: redundant with timeline
-  // - startLoadouts/loadouts: full weapon+armor snapshots per player per round
-  // - snapshot inside timeline events: full game state copy (~3KB each)
-  // We KEEP: playerRoundStats, preRoundExpectancy, spectatorLeaders, and
-  // timeline (with snapshot stripped from each event). This lets Analyst Desk
-  // and heatmaps work on saved matches while staying ~300-500KB per BO5.
-  const HEAVY_MAP_KEYS = new Set([
-    "teamAPlayers",
-    "teamBPlayers",
-    "teamAState",
-    "teamBState",
-  ]);
-  const HEAVY_ROUND_KEYS = new Set([
-    "logs",
-    "startLoadouts",
-    "loadouts",
-  ]);
-  const data: Record<string, any> = { ...rawData };
-  if (Array.isArray(data.maps)) {
-    data.maps = data.maps.map((m: any) => {
-      if (!m || typeof m !== "object") return m;
-      const rest: Record<string, any> = {};
-      for (const key of Object.keys(m)) {
-        if (HEAVY_MAP_KEYS.has(key)) continue;
-        rest[key] = m[key];
-      }
-      // Slim down each round: strip logs/startLoadouts/loadouts but KEEP
-      // playerRoundStats, preRoundExpectancy, spectatorLeaders, timeline.
-      // For timeline, strip the heavy `snapshot` field from each event
-      // (full game state ~3KB each) but keep event metadata (kind, clock,
-      // zone, site, label, meta) for analyst desk and heatmap markers.
-      if (Array.isArray(rest.rounds)) {
-        rest.rounds = rest.rounds.map((r: any) => {
-          if (!r || typeof r !== "object") return r;
-          const slim: Record<string, any> = {};
-          for (const key of Object.keys(r)) {
-            if (HEAVY_ROUND_KEYS.has(key)) continue;
-            // Strip `snapshot` from timeline events but keep the rest
-            if (key === "timeline" && Array.isArray(r[key])) {
-              slim[key] = r[key].map((event: any) => {
-                if (!event || typeof event !== "object") return event;
-                const { snapshot, ...eventRest } = event;
-                return eventRest;
-              });
-            } else {
-              slim[key] = r[key];
-            }
-          }
-          return slim;
-        });
-      }
-      return rest;
-    });
-  }
+  const data = slimEntryForSync(entry).data as Record<string, any>;
 
   const tournament = data.tournament ?? {};
   const teamA = data.teamA ?? {};

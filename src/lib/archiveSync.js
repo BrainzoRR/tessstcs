@@ -57,12 +57,26 @@ export function createArchiveSync({ initialEntries = [], storage, request, slim 
   }
   async function hydrate() {
     status('loading');
-    const response = await request('/api/matches', { cache: 'no-store' });
-    if (!response.ok) throw new Error(`HTTP ${response.status}`);
-    const payload = await response.json();
-    if (!Array.isArray(payload?.entries) || payload.entries.some(e => !e || typeof e.id !== 'string' || !e.data)) throw new Error('Invalid archive response');
-    if (stopped) return;
-    const remote = new Map(payload.entries.map(e => [e.id, e]));
+    // Publish only a complete archive. A failed page must never cause
+    // local matches to be re-uploaded as if the server had lost them.
+    const remote = new Map();
+    let cursor = null;
+    do {
+      const url = '/api/matches?paged=1' + (cursor ? '&after=' + encodeURIComponent(cursor) : '');
+      const response = await request(url, { cache: 'no-store' });
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      const page = await response.json();
+      if (stopped) return;
+      if (!Array.isArray(page?.entries)) throw new Error('Invalid archive response');
+      for (const entry of page.entries) {
+        if (!entry?.id || typeof entry.id !== 'string' || !entry.data || remote.has(entry.id)) {
+          throw new Error('Invalid archive entry');
+        }
+        remote.set(entry.id, entry);
+      }
+      cursor = page.nextCursor ?? null;
+      if (cursor !== null && (!cursor || cursor !== page.entries.at(-1)?.id)) throw new Error('Invalid archive cursor');
+    } while (cursor);
     const merged = new Map(remote);
     for (const entry of entries) {
       if (!remote.has(entry.id) && !journal.deletedIds.includes(entry.id)) {
@@ -75,7 +89,7 @@ export function createArchiveSync({ initialEntries = [], storage, request, slim 
       else merged.set(id, op.entry);
     }
     for (const id of journal.deletedIds) merged.delete(id);
-    entries = [...merged.values()];
+    entries = [...merged.values()].sort((a, b) => Date.parse(b.date) - Date.parse(a.date));
     baseline = new Map(entries.map(e => [e.id, JSON.stringify(slim(e))]));
     hydrated = true;
     onMerge(entries);
@@ -91,7 +105,7 @@ export function createArchiveSync({ initialEntries = [], storage, request, slim 
         const [id, op] = Object.entries(journal.operations)[0];
         const response = op.kind === 'delete'
           ? await request(`/api/matches/${encodeURIComponent(id)}`, { method: 'DELETE' })
-          : await request('/api/matches', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ entry: op.entry }) });
+          : await request('/api/matches', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ entry: slim(op.entry) }) });
         if (!response.ok) throw new Error(`HTTP ${response.status}`);
         // A deletion/change queued while the request was in flight must survive its acknowledgement.
         if (journal.operations[id] === op) { delete journal.operations[id]; persist(); }

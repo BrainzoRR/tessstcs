@@ -186,10 +186,23 @@ export function isRadarPointInRegion(point, region, mapName) {
 
 export function spawnInRadarRegion(region, seed, mapName) {
   if (!region || region.positioned === false) return { ...region, x: null, y: null, positioned: false };
+  // Spatial rounds carry their exact contact position. Legacy summaries
+  // continue to use seeded samples of the named region.
+  if (seed && typeof seed==="object" && Number.isFinite(seed.x) && Number.isFinite(seed.y) &&
+      seed.x>=0 && seed.x<=1 && seed.y>=0 && seed.y<=1 && ["upper","lower"].includes(seed.level)) {
+    return {...region, region, x:seed.x,y:seed.y,level:seed.level,positioned:true,spatial:true};
+  }
   let local = null;
   if (region.polygon?.length) {
+    // Keep the same constraints for the analytical point and display-only
+    // collision attempts. Jitter is at most three reference pixels per axis.
+    if (region.spots?.length) {
+      const spot = region.spots[Math.floor(seededRadarUnit(seed) * region.spots.length)];
+      const offset = spot.map((v, i) => v + (seededRadarUnit(seed, i + 1) - 0.5) * 0.012);
+      local = pointInPolygon(offset, region.polygon) ? offset : spot;
+    }
     const box = polygonBounds(region.polygon);
-    for (let attempt = 0; attempt < 64; attempt += 1) {
+    for (let attempt = 0; !local && attempt < 64; attempt += 1) {
       const candidate = [box.minX + seededRadarUnit(seed, attempt * 2 + 1) * (box.maxX - box.minX),
         box.minY + seededRadarUnit(seed, attempt * 2 + 2) * (box.maxY - box.minY)];
       if (pointInPolygon(candidate, region.polygon)) {
@@ -256,15 +269,20 @@ export function buildRadarMarkers(events = [], mapName, options = {}) {
   kills.forEach((event, index) => {
     const seed = radarEventSeed(event, mapName, options);
     const region = resolveRadarPosition(mapName, event.zone, event.site);
-    const position = spawnInRadarRegion(region, seed, mapName);
-    const display = separateRadarMarker(position, markers, seed, mapName);
+    const position = spawnInRadarRegion(region, event.victimPositionSeed ?? seed, mapName);
+    const shooter = event.killerZone && spawnInRadarRegion(
+      resolveRadarPosition(mapName, event.killerZone, event.site), event.killerPositionSeed ?? seed, mapName);
+    const origin = shooter?.positioned && shooter.level === position.level
+      ? { x: shooter.x, y: shooter.y, zone: shooter.zoneLabel } : null;
+    const display = position.spatial ? {displayX:position.x,displayY:position.y,displayOverlaps:false}
+      : separateRadarMarker(position, markers, seed, mapName);
     markers.push({
       id: `radar:${seed}`,
       eventId: event.id ?? event.eventId ?? event.deathId ?? null,
       roundNumber: event.roundNumber ?? event.round ?? event.roundId ?? options.roundNumber ?? null,
-      x: position.x, y: position.y,
+      x: position.x, y: position.y, origin,
       displayX: display.displayX, displayY: display.displayY, displayOverlaps: display.displayOverlaps,
-      level: region.level ?? "upper", zone: event.zone, zoneLabel: region.zoneLabel,
+      level: position.level ?? "upper", zone: event.zone, zoneLabel: region.zoneLabel,
       site: event.site, victimTeamKey: event.victimTeamKey, victimSide: event.victimSide,
       clock: event.clock, label: event.label, openingKill: event.openingKill,
       recent: index === kills.length - 1,

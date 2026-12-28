@@ -1,0 +1,164 @@
+import { MAP_POOL, RESERVE_MAPS, ROLES, createMatchFromSetup, simulateRound } from "../src/lib/simulation.js";
+
+// Dependency-free current-engine measurement, not a claimed before/after result.
+// Run: node scripts/observer-benchmark.mjs --rounds 300 --seed bench
+const args = process.argv.slice(2);
+function option(name, fallback) {
+  const index = args.indexOf(`--${name}`);
+  return index < 0 ? fallback : args[index + 1];
+}
+function count(name, fallback, max) {
+  const value = Number(option(name, fallback));
+  if (!Number.isInteger(value) || value < 1 || value > max) {
+    throw new Error(`--${name} must be an integer from 1 to ${max}`);
+  }
+  return value;
+}
+const rounds = count("rounds", 300, 10000);
+const seed = option("seed", "sim-benchmark-v1");
+if (!seed || seed.startsWith("--")) throw new Error("--seed needs a value");
+
+function team(id) {
+  return {
+    id,
+    name: id,
+    tag: id,
+    region: "EU",
+    preferredMaps: [...MAP_POOL],
+    coach: {
+      id: `${id}-coach`,
+      nickname: "Coach",
+      tacticalRating: 80,
+      motivationRating: 80,
+      mapKnowledge: 80,
+      preferredMaps: [...MAP_POOL],
+    },
+    players: ROLES.map((role, index) => ({
+      id: `${id}-${index}`,
+      nickname: `${id}${index}`,
+      role,
+      isCaptain: index === 4,
+      aim: 80,
+      gameSense: 80,
+      utility: 85,
+      entry: 80,
+      clutch: 80,
+      consistency: 80,
+    })),
+  };
+}
+const a = team("AAA");
+const b = team("BBB");
+const base = createMatchFromSetup(a, b, { seed: `${seed}-inputs`, format: "BO1", matchDate: "2026-01-01" });
+const inputs = [base.maps[0].teamAState, base.maps[0].teamBState];
+for (const state of inputs) for (const player of state.players) player.money = 10000;
+const roundContext = {
+  roundNumber: 2,
+  isOvertime: false,
+  displayRound: "R2",
+  halfLabel: "1H",
+  timeoutCalled: null,
+  roundType: { teamA: "full", teamB: "full" },
+  matchFormat: "BO1",
+};
+const maps = [...MAP_POOL, ...RESERVE_MAPS];
+function simulate(index) {
+  return simulateRound(
+    ...inputs,
+    maps[index % maps.length],
+    { score: { teamA: 0, teamB: 0 } },
+    {
+      ...roundContext,
+      seed: `${seed}-round-${index}`,
+    },
+  );
+}
+import { buildMovement, positionAt, canSee, step } from "../src/lib/movement.js";
+import { mapLayout, distance } from "../src/lib/navigation.js";
+const results = {};
+function median(values) {
+  return Number(values.sort((a, b) => a - b)[Math.floor(values.length / 2)]?.toFixed(1));
+}
+let invalid = 0,
+  travel = 0;
+const contacts = { nearbySamples: 0, noExchange: 0, overlapping: 0, kills: 0, obscured: 0, smokes: 0, fire: 0 };
+for (let i = 0; i < rounds; i++) {
+  const { summary: s } = simulate(i);
+  const speed = mapLayout(s.mapName).speed;
+  const r = (results[s.mapName] ??= {
+    n: 0,
+    first: [],
+    plants: [],
+    kills: 0,
+    early: [],
+    late: [],
+    gapT: [],
+    gapCT: [],
+  });
+  r.n++;
+  const kills = s.timeline.filter((e) => e.kind === "kill");
+  r.kills += kills.length;
+  if (kills.length) r.first.push(kills[0].elapsed);
+  if (s.plantedAt) r.plants.push(s.plantedAt);
+  if (s.timeline.some((e, i, list) => i && e.elapsed < list[i - 1].elapsed)) invalid++;
+  const { tracks } = buildMovement(s);
+  const smoke = s.timeline.filter((e) => e.kind === "smoke");
+  const clouds = (at) => smoke.filter((e) => e.elapsed <= at && e.until > at);
+  contacts.smokes += smoke.length;
+  contacts.fire += s.timeline.filter((e) => e.grenade === "incendiary" || e.grenade === "molotov").length;
+  for (const kill of kills) {
+    const a = tracks.find((t) => t.id === kill.killerId),
+      b = tracks.find((t) => t.id === kill.victimId);
+    contacts.kills++;
+    if (!canSee(s.mapName, positionAt(a, kill.elapsed), positionAt(b, kill.elapsed), clouds(kill.elapsed)))
+      contacts.obscured++;
+  }
+  // Count pair samples, not unique engagements. A player holding for
+  // a trade can see an enemy who is already fighting a teammate.
+  for (let at = 0; at < s.endedAt; at += step) {
+    const live = tracks.filter((t) => t.death > at).map((t) => [t, positionAt(t, at)]);
+    const defending = live.filter(([t]) => t.side === "CT");
+    for (const [t, a] of live) {
+      if (t.side !== "T") continue;
+      for (const [ct, b] of defending) {
+        if (distance(a, b) > 36 || !canSee(s.mapName, a, b, clouds(at))) continue;
+        contacts.nearbySamples++;
+        if (distance(a, b) < 8) contacts.overlapping++;
+        if (!s.bursts.some((f) => f.from <= at && f.until >= at && (f.t === t.id || f.ct === ct.id)))
+          contacts.noExchange++;
+      }
+    }
+  }
+  for (const track of tracks) {
+    if (track.legs.some((l) => l.path.length > speed * l.duration + 0.01)) travel++;
+    for (let t = 0; t < Math.min(s.endedAt, track.death) - 1 && t < 30; t++) {
+      if (t >= 5 && t < 15) continue;
+      const a = positionAt(track, t),
+        b = positionAt(track, t + 1);
+      if (a.level === b.level) r[t < 5 ? "early" : "late"].push((distance(a, b) / speed) * 250);
+      if (t === 20) {
+        const gaps = tracks
+          .filter((o) => o.side === track.side && o !== track && o.death > 20)
+          .map((o) => positionAt(o, 20))
+          .filter((p) => p.level === a.level)
+          .map((p) => (distance(p, a) / speed) * 250);
+        if (gaps.length) r["gap" + track.side].push(Math.min(...gaps));
+      }
+    }
+  }
+}
+console.table(
+  Object.entries(results).map(([map, r]) => ({
+    map,
+    n: r.n,
+    first: median(r.first),
+    plant: median(r.plants),
+    pct: +((100 * r.plants.length) / r.n).toFixed(1),
+    kills: +(r.kills / r.n).toFixed(2),
+    early: median(r.early),
+    late: median(r.late),
+    t: median(r.gapT),
+    ct: median(r.gapCT),
+  })),
+);
+console.log({ invalid, travel, ...contacts });

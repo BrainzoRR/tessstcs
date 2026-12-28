@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { db } from "@/lib/db";
+import { db, archiveDisabled } from "@/lib/db";
 import { isValidHistoryId } from "@/lib/historyValidation.js";
 
 export const dynamic = "force-dynamic";
@@ -9,6 +9,7 @@ export async function PATCH(
   req: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
+  if (archiveDisabled) return NextResponse.json({ error: "Local preview" }, { status: 403 });
   let body;
   try {
     body = await req.json();
@@ -37,6 +38,7 @@ export async function DELETE(
   _req: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
+  if (archiveDisabled) return NextResponse.json({ error: "Local preview" }, { status: 403 });
   try {
     const { id } = await params;
     if (!isValidHistoryId(id)) {
