@@ -1,0 +1,85 @@
+// The simulator has already computed the result. Only reveal information
+// available at this playback frame, including at halftime and in overtime.
+export function streamState(summary, events, playing) {
+  const frame = events.at(-1);
+  const plant = events.find((event) => event.bombPlanted);
+  const action = events.findLast((e) => e.defuseAttempt || e.defuseStarted || e.defuseCancelled);
+  const finished = Boolean(summary && (!playing || events.length === summary.timeline.length));
+  const elapsed = finished ? summary.endedAt : (frame?.elapsed ?? 0);
+  const seconds = Math.max(0, (plant?.detonationAt ?? 115) - elapsed);
+  return {
+    finished,
+    seconds,
+    score: finished ? summary.scoreAfter : summary?.scoreBefore,
+    strategy: events.some((e) => e.kind === "strategy") ? summary?.strategy : null,
+    bomb: plant && !finished ? plant.plantSite : null,
+    defusing: Boolean(action && !action.defuseCancelled && !finished),
+    winner: finished ? summary.winnerKey : null,
+  };
+}
+
+// Wall clock is independent of match time. Reserve part of the budget for
+// contacts so two quick trades are still readable at the fastest setting.
+export function streamPlan(round, minutes, mapEnd) {
+  const budget = (minutes * 60000) / 22;
+  const replayMs = Math.min(5600, budget * 0.18);
+  const after = Math.min(3800, budget * 0.13);
+  const live = budget - after - replayMs;
+  const points = [{ ms: 0, at: 0 }];
+  // Budget wall time for the exchange itself, not just its kill feed.
+  // Split at burst boundaries so a half-second contact survives fast playback.
+  const bursts = (round.bursts ?? []).filter((b) => b.until > b.from);
+  const areas = round.timeline.filter((e) => e.pos && e.until > e.elapsed);
+  const extra = (spans) =>
+    spans
+      .map(({ from, until }) => ({ from, until: Math.min(round.endedAt, until) }))
+      .filter((s) => s.until > s.from);
+  const windows = [
+    ...extra(bursts).map((s) => ({ ...s, weight: 0.24 / bursts.length })),
+    ...extra(areas.map((e) => ({ from: e.elapsed, until: e.until }))).map((s) => ({
+      ...s,
+      weight: 0.13 / areas.length,
+    })),
+  ];
+  const base = 0.91 - windows.reduce((n, w) => n + w.weight, 0);
+  function offset(at, i) {
+    let part = 0.025 + (base * at) / round.endedAt + (0.065 * i) / round.timeline.length;
+    for (const w of windows) part += w.weight * Math.min(1, Math.max(0, (at - w.from) / (w.until - w.from)));
+    return live * part;
+  }
+  const frames = round.timeline.map((e, i) => {
+    const ms = offset(e.elapsed, i + 1);
+    points.push({ ms, at: e.elapsed });
+    return ms;
+  });
+  for (const at of new Set(windows.flatMap((w) => [w.from, w.until]))) {
+    if (points.some((p) => p.at === at)) continue;
+    points.push({ ms: offset(at, round.timeline.filter((e) => e.elapsed < at).length), at });
+  }
+  points.sort((a, b) => a.ms - b.ms);
+  const kills = round.timeline.filter((e) => e.kind === "kill");
+  const decisive = kills.findLast((e) => e.killerTeamKey === round.winnerKey) ?? kills.at(-1);
+  const finish = Math.min(round.endedAt, (decisive?.elapsed ?? round.endedAt) + 1);
+  return {
+    points,
+    frames,
+    live,
+    replayStart: live + after,
+    replayEnd: budget,
+    finish,
+    decisive,
+    duration: budget + (mapEnd ? 9000 : 0),
+  };
+}
+
+export function streamTime(plan, ms) {
+  if (ms >= plan.replayStart && ms < plan.replayEnd && plan.decisive) {
+    return Math.max(0, plan.finish - (7 * (plan.replayEnd - ms)) / (plan.replayEnd - plan.replayStart));
+  }
+  const i = plan.points.findIndex((p) => p.ms > ms);
+  if (i < 0) return plan.points.at(-1).at;
+  if (!i) return 0;
+  const a = plan.points[i - 1],
+    b = plan.points[i];
+  return a.at + ((b.at - a.at) * (ms - a.ms)) / (b.ms - a.ms);
+}

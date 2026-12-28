@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
 import ts from "typescript";
+import * as payload from "../src/lib/archivePayload.js";
 import * as validation from "../src/lib/historyValidation.js";
 
 // Only explicitly provided imports are allowed: tests cannot load Prisma or
@@ -55,8 +56,8 @@ export function historyEntry(id = "match-1") {
   };
 }
 
-export function harness(initialEntries = []) {
-  const { entryToRow, rowToEntry } = loadTypeScript("../src/lib/db-sync.ts", { "./historyValidation.js": validation });
+export function harness(initialEntries = [], archiveDisabled = false) {
+  const { entryToRow, rowToEntry } = loadTypeScript("../src/lib/db-sync.ts", { "./historyValidation.js": validation, "./archivePayload.js": payload });
   const stored = new Map(initialEntries.map((entry) => [entry.id, { ...entryToRow(entry), createdAt: new Date(entry.date) }]));
   const calls = [];
   const matchRecord = {
@@ -86,7 +87,7 @@ export function harness(initialEntries = []) {
   };
   const mocks = {
     "next/server": { NextResponse: { json: (body, init = {}) => ({ status: init.status ?? 200, body }) } },
-    "@/lib/db": { db: { matchRecord } },
+    "@/lib/db": { db: { matchRecord }, archiveDisabled },
     "@/lib/db-sync": { entryToRow, rowToEntry },
     "@/lib/historyValidation.js": validation,
   };
@@ -94,6 +95,7 @@ export function harness(initialEntries = []) {
     calls, stored, matchRecord, entryToRow, rowToEntry,
     matches: loadTypeScript("../src/app/api/matches/route.ts", mocks),
     match: loadTypeScript("../src/app/api/matches/[id]/route.ts", mocks),
+    debug: loadTypeScript("../src/app/api/debug/route.ts", mocks),
     sync: loadTypeScript("../src/app/api/sync/route.ts", mocks),
   };
 }

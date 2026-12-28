@@ -1,3 +1,4 @@
+import { buildRadarMarkers } from "../src/lib/radar.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
@@ -330,6 +331,7 @@ const mirageRoutes = {
   Mid: { entry: ["top mid"], hold: ["window", "connector", "catwalk"], support: ["top mid"] },
 };
 const mirageWindows = {
+  "a site": [32, 154], "b site": [24, 154],
   apartments: [12, 42], bench: [40, 115], market: [46, 115], van: [45, 115],
   "top mid": [12, 36], window: [14, 44], connector: [18, 70], catwalk: [18, 60],
   "a ramp": [18, 55], palace: [24, 60], ticket: [42, 115], jungle: [38, 115],
@@ -337,16 +339,16 @@ const mirageWindows = {
 function mirageVictimPool(site, phase, side) {
   const target = mirageRoutes[site];
   const mid = mirageRoutes.Mid;
-  if (phase === "lurk") return side === "CT"
+  if (phase === "lurk" && site === "Mid") return side === "CT"
     ? ["window", "connector", "apartments", ...mid.hold] : [...mid.entry, ...mid.support];
   if (site === "Mid") return side === "CT" ? [...mid.hold, ...mid.support] : [...mid.entry, ...mid.support.slice(0, 1)];
   if (phase === "early") return side === "CT"
-    ? [...mid.hold.slice(0, 1), ...target.hold.slice(0, 1), ...target.support.slice(0, 1)] : [...mid.entry, ...target.entry.slice(0, 1)];
+    ? [site + " site"] : [target.entry[0]];
   if (phase === "utility") return side === "CT"
     ? [...target.hold.slice(0, 1), ...target.support] : [...target.entry, ...mid.entry.slice(0, 1)];
-  if (phase === "retake") return side === "CT" ? target.retake : target.postPlant;
+  if (phase === "retake") return [site + " site", ...(side === "CT" ? target.retake : target.postPlant)];
   assert.equal(phase, "site");
-  return side === "CT" ? [...target.hold, ...target.support] : [...target.entry, ...target.support.slice(0, 1)];
+  return [site + " site", ...(side === "CT" ? [...target.hold, ...target.support] : [...target.entry, ...target.support.slice(0, 1)])];
 }
 
 test("kill routes use the victim-side intersection and never bypass time windows", () => {
@@ -398,4 +400,225 @@ test("persistent map form affects forecasts and fights without format coin flips
   }
   const volatile = createMatchFromSetup(team("volatile-a", { consistency: 0 }), team("volatile-b", { consistency: 0 }), { seed: "volatile", format: "BO1" });
   assert.ok(volatile.maps[0].teamAState.players.some((player) => player.mapForm !== 1));
+});
+
+test("paired contacts, flash targets and trades agree on all maps", () => {
+  const inputs = roundInputs();
+  let trades = 0;
+  for (const map of Object.keys(MAP_ZONES)) {
+    const firstTimes = new Set();
+    for (let i = 0; i < 60; i++) {
+      const { summary } = runRound("contact-" + i, inputs, map);
+      const kills = summary.timeline.filter((e) => e.kind === "kill");
+      assert.equal(kills.filter((e) => e.openingKill).length, 1);
+      assert.ok(kills[0].openingKill);
+      firstTimes.add(kills[0].elapsed);
+      const markers = buildRadarMarkers(kills, map);
+      let previousTime = 0;
+      let flash;
+      for (const event of summary.timeline) {
+        assert.ok(event.elapsed >= previousTime && event.elapsed <= summary.endedAt, map + "/" + i);
+        previousTime = event.elapsed;
+        if (event.kind === "flash") flash = event;
+        if (event.kind !== "kill") continue;
+        const index = kills.indexOf(event);
+        const marker = markers[index];
+        assert.equal(marker.resolution, "zone", map + "/" + event.zone);
+        assert.ok(marker.origin, map + "/" + event.killerZone);
+        assert.ok(["close", "mid", "long"].includes(event.range));
+        if (event.phase === "retake") {
+          assert.equal(event.site, summary.plantSite);
+          assert.ok(event.elapsed > summary.plantedAt);
+          if (map === "Nuke") assert.equal(marker.level, event.site === "B" ? "lower" : "upper");
+        }
+        if (flash) {
+          assert.ok([event.victimId, event.killerId].includes(flash.victimId));
+          assert.equal(flash.zone, flash.victimId === event.victimId ? event.zone : event.killerZone);
+          assert.equal(flash.site, event.site);
+          flash = null;
+        }
+        if (event.traded) {
+          const previous = kills[index - 1];
+          assert.ok(event.elapsed - previous.elapsed <= 5);
+          assert.equal(previous.killerId, event.victimId);
+          assert.equal(previous.killerZone, event.zone);
+          assert.deepEqual([marker.x, marker.y], [markers[index - 1].origin.x, markers[index - 1].origin.y]);
+          trades++;
+        }
+      }
+    }
+    assert.ok(firstTimes.size > 8, map);
+  }
+  assert.ok(trades > 100);
+});
+
+import { buildMovement, positionAt } from "../src/lib/movement.js";
+import { distance, mapLayout, spawn, location } from "../src/lib/navigation.js";
+import { streamPlan, streamTime } from "../src/lib/stream.js";
+import { prepareMind, settleMind, planBuy, reserveDrops, heroBuyer, forecastBuy } from "../src/lib/teamModel.js";
+
+test("manual BO1 supports all eight maps, while a reserve substitution preserves series veto size", () => {
+  for (const singleMap of [...MAP_POOL,"Overpass"]) {
+    const m=setup("map",{singleMap});
+    assert.equal(m.maps.length,1);
+    assert.equal(m.maps[0].mapName,singleMap);
+    assert.equal(m.veto.steps.length,1);
+  }
+  const series=setup("series",{format:"BO3",reserveFor:"Cache"});
+  const pool=series.veto.steps.map(s=>s.map);
+  assert.equal(new Set(pool).size,7);
+  assert.ok(pool.includes("Overpass") && !pool.includes("Cache"));
+});
+
+test("ten deterministic tracks obey speed and meet both ends of each duel and bomb interaction", () => {
+  const inputs=roundInputs();
+  let defuses=0, plants=0, downstairs=0;
+  for (const map of [...MAP_POOL,"Overpass"]) for (let i=0;i<7;i++) {
+    const {summary:s}=runRound("track"+i,inputs,map);
+    const {tracks,site}=buildMovement(s);
+    const check = (id,t,p) => {
+      const actual=positionAt(tracks.find(o=>o.id===id),t);
+      assert.ok(distance(actual,p)<.001);
+      assert.equal(actual.level,p.level);
+    };
+    assert.equal(tracks.length,10);
+    if (!i) assert.deepEqual(tracks,buildMovement(structuredClone(s)).tracks);
+    for (const [j,track] of tracks.entries()) {
+      check(track.id,0,spawn(map,track.side,j%5));
+      for (const l of track.legs) {
+        assert.ok(l.duration*mapLayout(map).speed+.001>=l.path.length,map);
+        if (l.path.nodes.some(p=>p.level==="lower")) {
+          assert.equal(map,"Nuke");
+          downstairs++;
+        }
+      }
+    }
+    for (const e of s.timeline) {
+      if (e.kind==="kill") {
+        check(e.killerId,e.elapsed,location(map,e.killerZone,e.site,e.killerPositionSeed));
+        check(e.victimId,e.elapsed,location(map,e.zone,e.site,e.victimPositionSeed));
+        assert.equal(tracks.find(t=>t.id===e.victimId).death,e.elapsed);
+      }
+      if (e.bombPlanted) {
+        check(e.actorId,e.elapsed-3,site);
+        check(e.actorId,e.elapsed,site);
+        plants++;
+      }
+      if (e.defuseStarted) {
+        check(e.actorId,e.elapsed,site);
+        check(e.actorId,e.elapsed+e.defuseDuration,site);
+        defuses++;
+      }
+    }
+  }
+  assert.ok(defuses && plants && downstairs);
+});
+
+test("stream timeline reaches the right frame, replays the kill and budgets the break separately", () => {
+  const {summary}=runRound("stream");
+  for (const minutes of [5,10,15,20]) {
+    const plan=streamPlan(summary,minutes,true);
+    assert.ok(Math.abs(plan.duration-9000-minutes*60000/22)<.001);
+    assert.equal(streamTime(plan,0),0);
+    plan.frames.forEach((ms,i)=>{
+      assert.equal(streamTime(plan,ms),summary.timeline[i].elapsed);
+      if (i) assert.ok(ms>plan.frames[i-1]);
+    });
+    assert.ok(streamTime(plan,plan.replayStart)<plan.decisive.elapsed);
+    assert.equal(streamTime(plan,plan.duration),summary.endedAt);
+  }
+});
+
+test("coordinated buys reserve a donor's kit and respond to match point", () => {
+  const [t,ct]=roundInputs();
+  for (const p of t.players) p.money=400;
+  assert.equal(planBuy(t,ct,12,false),"force");
+  assert.equal(planBuy(t,ct,15,false,{own:2,enemy:12}),"force");
+  assert.equal(planBuy(t,ct,15,false,{own:6,enemy:8}),"eco");
+  const donor=t.players[0];
+  donor.money=9100;
+  const before=forecastBuy(t);
+  const drops=reserveDrops(t,"eco",{AK47:{cost:2700,type:"rifle"},AWP:{cost:4750,type:"awp"}});
+  assert.equal(drops.length,1);
+  assert.ok(donor.money>=3900);
+  assert.equal(donor.money+drops[0].cost,9100);
+  assert.equal(heroBuyer(t,"eco",{}),drops[0].to);
+  assert.ok(forecastBuy(t)<before);
+});
+
+test("a clutch improves confidence, slumps are bounded and coaching helps recover", () => {
+  const [t]=roundInputs();
+  const p=t.players[0];
+  p.role="AWPer";
+  const flags=Object.fromEntries(t.players.map(o=>[o.id,{kills:0,died:true,gotKill:false}]));
+  for(let i=0;i<10;i++) settleMind(t,flags,false,true,null);
+  assert.equal(p.missedPicks,3);
+  assert.ok(p.confidence>=-1 && p.confidence<0);
+  const low=p.confidence;
+  prepareMind(t,true,1);
+  assert.ok(p.confidence>low && Math.abs(p.mentalEdge)<=.13);
+  flags[p.id]={kills:3,died:false,gotKill:true};
+  settleMind(t,flags,true,false,{playerId:p.id,size:3});
+  assert.ok(p.confidence>0 && p.confidence<=1);
+  assert.equal(p.missedPicks,0);
+});
+
+import { canSee, advance, order, step } from "../src/lib/movement.js";
+import { clearLine, point } from "../src/lib/navigation.js";
+
+test("smoke cuts both directions of a sightline and fire blocks the next step", () => {
+  const a=point([334,198]), b=point([350,198]);
+  assert.equal(clearLine("Mirage",a,b),true);
+  const smoke={pos:point([342,198]),radius:5};
+  assert.equal(canSee("Mirage",a,b,[smoke]),false);
+  assert.equal(canSee("Mirage",b,a,[smoke]),false);
+  assert.equal(canSee("Mirage",a,b,[]),true);
+  assert.equal(canSee("Nuke",a,{...a,level:"lower"},[]),false);
+  const bot={pos:a,moves:[],speed:24};
+  order("Mirage",bot,"test",b,1);
+  advance("Mirage",bot,0,[smoke],[]);
+  assert.deepEqual(bot.pos,a);
+  advance("Mirage",bot,step,[],[]);
+  assert.ok(distance(bot.pos,a)>0);
+  const p={x:.38447516600406095,y:.212,level:"upper"},q=point([114,166]);
+  assert.equal(clearLine("Ancient",p,q),clearLine("Ancient",q,p));
+});
+
+test("close visible opponents stop for combat and every frag has an unobstructed burst", () => {
+  let contacts=0, smokes=0, flames=0;
+  for (const map of [...MAP_POOL,"Overpass"]) for (let i=0;i<6;i++) {
+    const {summary:s}=runRound("contact-replay-"+i,roundInputs(),map);
+    const {tracks}=buildMovement(JSON.parse(JSON.stringify(s)));
+    const areas=s.timeline.filter(e=>e.pos && e.until);
+    for (const e of areas) {
+      assert.ok(e.until>e.elapsed && e.radius>0);
+      const actor=tracks.find(t=>t.id===e.actorId);
+      assert.ok(actor.death>=e.elapsed);
+      if (e.kind==="smoke") smokes++;
+      else flames++;
+    }
+    const clouds=at=>areas.filter(e=>e.kind==="smoke" && e.elapsed<=at && at<e.until);
+    for (const kill of s.timeline.filter(e=>e.kind==="kill")) {
+      const shooter=tracks.find(t=>t.id===kill.killerId);
+      const victim=tracks.find(t=>t.id===kill.victimId);
+      const a=positionAt(shooter,kill.elapsed), b=positionAt(victim,kill.elapsed);
+      assert.ok(canSee(map,a,b,clouds(kill.elapsed)));
+      const burst=s.bursts.find(f=>f.until===kill.elapsed && [f.ct,f.t].includes(shooter.id)
+        && [f.ct,f.t].includes(victim.id));
+      assert.ok(burst && burst.from<burst.until);
+      assert.ok(distance(a,positionAt(shooter,burst.from))<1e-6);
+      assert.ok(distance(b,positionAt(victim,burst.from))<1e-6);
+    }
+    for(let at=0;at<s.endedAt;at+=step) {
+      const live=tracks.filter(t=>t.death>at).map(t=>({...t,pos:positionAt(t,at)}));
+      for (const a of live.filter(t=>t.side==="T")) for (const b of live.filter(t=>t.side==="CT")) {
+        if (distance(a.pos,b.pos)>36 || !canSee(map,a.pos,b.pos,clouds(at))) continue;
+        contacts++;
+        // A second attacker may be holding the same enemy for a trade.
+        assert.ok(s.bursts.some(f=>f.from<=at && at<=f.until && (f.ct===b.id || f.t===a.id)),
+          map+" at "+at+"s");
+      }
+    }
+  }
+  assert.ok(contacts>50 && smokes>20 && flames>20);
 });

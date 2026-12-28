@@ -77,3 +77,16 @@ test("unknown callouts are explicit instead of confident center points", () => {
   assert.equal(marker.resolution, "unknown");
   assert.equal(marker.fallback, true);
 });
+
+test("calibrated positions stay in the callout and the visible floor crop", () => {
+  for (const [map, regions] of Object.entries(RADAR_ZONE_POLYGONS)) {
+    for (const [label, region] of Object.entries(regions)) {
+      const view = getRadarViewBox(map, region.level);
+      for (const [x, y] of region.spots ?? []) {
+        assert.ok(pointInPolygon([x, y], region.polygon), map + "/" + label);
+        assert.ok(x >= view.left && x <= view.left + view.width);
+        assert.ok(y >= view.top && y <= view.top + view.height);
+      }
+    }
+  }
+});

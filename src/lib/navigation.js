@@ -1,0 +1,164 @@
+import grids from "./routeGrid.json" with { type: "json" };
+import { resolveRadarPosition, spawnInRadarRegion } from "./radar.js";
+
+// Reference grid is 500 x 500, independent of the observer's display size.
+// The first point in each lane is the approach, the second a defender's hold.
+const layouts = {
+  Mirage: { T:[439,177], CT:[150,350], A:[[377,287],[246,358]], B:[[200,96],[141,171]], Mid:[[341,198],[201,236]], flank:[203,159], speed:24 },
+  Inferno: { T:[50,337], CT:[448,183], A:[[321,332],[409,347]], B:[[229,225],[249,107]], Mid:[[224,323],[350,286]], flank:[275,397], speed:23 },
+  Dust: { T:[176,449], CT:[287,114], A:[[380,315],[398,88]], B:[[87,239],[108,83]], Mid:[[243,310],[227,149]], flank:[153,201], speed:27 },
+  Ancient: { T:[240,430], CT:[252,76], A:[[106,274],[141,130]], B:[[393,287],[368,204]], Mid:[[231,281],[237,181]], flank:[159,231], speed:26 },
+  Nuke: { T:[116,274], CT:[403,229], A:[[227,268],[296,269]], B:[[244,225],[287,167]], Mid:[[241,337],[364,357]], flank:[327,330], speed:19 },
+  Anubis: { T:[238,456], CT:[218,63], A:[[378,231],[360,140]], B:[[128,306],[181,249]], Mid:[[249,317],[268,181]], flank:[247,253], speed:25 },
+  Cache: { T:[427,290], CT:[54,286], A:[[310,132],[156,127]], B:[[300,372],[169,404]], Mid:[[325,279],[167,275]], flank:[259,317], speed:22 },
+  Overpass: { T:[341,446], CT:[225,40], A:[[110,305],[227,99]], B:[[411,252],[348,158]], Mid:[[218,355],[270,272]], flank:[318,232], speed:21 },
+};
+
+export const mapLayout = (map) => layouts[map];
+export const point = ([x,y], level = "upper") => ({ x:x/500, y:y/500, level });
+export function location(map, zone, site, seed) {
+  const {x,y,level} = spawnInRadarRegion(resolveRadarPosition(map, zone, site), seed, map);
+  return { x, y, level };
+}
+
+const size = 125;
+const count = size * size;
+const graphs = new Map();
+const center = (i) => ({ x:(i%size+0.5)/size, y:(Math.floor(i%count/size)+0.5)/size,
+  level:i>=count?"lower":"upper" });
+export const distance = (a,b) => 500 * Math.hypot(a.x-b.x,a.y-b.y);
+function graphFor(map) {
+  if (graphs.has(map)) return graphs.get(map);
+  const open = new Uint8Array(map === "Nuke" ? count*2 : count);
+  for (const offset of map === "Nuke" ? [0,count] : [0]) {
+    const runs = grids[map+(offset ? "Lower" : "")];
+    for (let i=0;i<runs.length;i+=2) open.fill(1,offset+runs[i],offset+runs[i+1]+1);
+  }
+  const nearest = (p) => {
+    const mid = (p.level==="lower"?count:0) + Math.floor(p.y*size)*size + Math.floor(p.x*size);
+    if (open[mid]) return mid;
+    let best = Infinity, chosen;
+    for (let r=1;r<size && r*4<best+6;r++) {
+      for (let a=-r;a<=r;a++) for (const n of [mid+a-r*size,mid+a+r*size,mid+a*size-r,mid+a*size+r]) {
+        if (!open[n]) continue;
+        const node = center(n);
+        if (node.level!==p.level) continue;
+        const d = distance(node,p);
+        if (d<best) {best=d;chosen=n;}
+      }
+    }
+    return chosen;
+  };
+  const links = new Map();
+  if (map==="Nuke") {
+    // The opaque upper overview includes the roof. Cut the lobby walls,
+    // hut, main hall, south doors and silo into both the LOS and path grid.
+    for (const [x0,y0,x1,y1] of [
+      [258,218,258,258], [258,270,258,282], [258,294,258,306],
+      [262,218,310,218], [310,222,310,238], [310,254,310,306],
+      [262,306,278,306], [294,306,310,306], [222,250,246,250],
+      [222,282,246,282], [234,310,254,326], [282,246,294,254],
+      [222,222,222,242], [222,286,258,286],
+    ]) {
+      for (let y=y0;y<=y1;y+=4) for (let x=x0;x<=x1;x+=4) {
+        open[Math.floor(y/4)*size+Math.floor(x/4)]=0;
+      }
+    }
+    // Ramp, vents and secret stairs are the only changes of floor.
+    for(const [a,b] of [[[282,169],[282,169]],[[273,303],[258,305]],[[345,346],[345,346]]]) {
+      const top=nearest(point(a)), bottom=nearest(point(b,"lower"));
+      links.set(top,bottom);
+      links.set(bottom,top);
+    }
+  }
+  const graph={open,nearest,links,cache:new Map()};
+  graphs.set(map,graph);
+  return graph;
+}
+
+export function nearestLane(map,p) {
+  return center(graphFor(map).nearest(p));
+}
+
+// A* on open cells. Diagonal moves require both adjacent cells. Prefer
+// corridors with clearance and leave the last few pixels to the callout.
+export function route(map, start, end) {
+  if (start.level === end.level && distance(start,end) < 0.001) return {nodes:[start],lengths:[0],length:0};
+  const {open,nearest,links,cache}=graphFor(map);
+  const from=nearest(start), to=nearest(end);
+  const key=from*open.length+to;
+  if (!cache.has(key)) {
+    const parent = new Map([[from,from]]);
+    const cost = new Map([[from,0]]);
+    const queue = [[from,0]];
+    const tx=to%size, ty=Math.floor(to%count/size);
+    while(queue.length) {
+      const [at]=queue.pop();
+      if (at===to) break;
+      const visit = (next,step) => {
+        if (!open[next]) return;
+        const wall = !open[next-1] || !open[next+1] || !open[next-size] || !open[next+size];
+        const value=cost.get(at)+step+(wall?0.36:0);
+        if ((cost.get(next)??Infinity)<=value) return;
+        cost.set(next,value);
+        parent.set(next,at);
+        const rank=value+Math.hypot(next%size-tx,Math.floor(next%count/size)-ty);
+        let lo=0,hi=queue.length;
+        while(lo<hi) {
+          const mid=(lo+hi)>>1;
+          if(queue[mid][1]>rank) lo=mid+1; else hi=mid;
+        }
+        queue.splice(lo,0,[next,rank]);
+      };
+      for(const dx of [-1,1]) {
+        visit(at+dx,1);
+        visit(at+size*dx,1);
+        for(const dy of [-size,size]) if(open[at+dx] && open[at+dy]) visit(at+dx+dy,Math.SQRT2);
+      }
+      if(links.has(at)) visit(links.get(at),6);
+    }
+    if (!parent.has(to)) throw new Error("Disconnected radar route on "+map);
+    const cells=[to];
+    while(cells.at(-1)!==from) cells.push(parent.get(cells.at(-1)));
+    const path=cells.reverse().filter((cell,i,list)=>!i || i===list.length-1 || cell-list[i-1]!==list[i+1]-cell).map(center);
+    if(cache.size>=1500) cache.clear();
+    cache.set(key,path);
+  }
+  const nodes=[start,...cache.get(key),end];
+  const lengths=[0];
+  for(let i=1;i<nodes.length;i++) lengths.push(lengths[i-1]+
+    (nodes[i-1].level===nodes[i].level ? distance(nodes[i-1],nodes[i]) : 24));
+  return {nodes,lengths,length:lengths.at(-1)};
+}
+
+export function walk(path, amount) {
+  const {nodes,lengths}=path;
+  if(amount>=path.length) return nodes.at(-1);
+  const index=lengths.findIndex((d)=>d>amount);
+  if(index<1) return nodes[0];
+  const a=nodes[index-1],b=nodes[index];
+  const t=(amount-lengths[index-1])/(lengths[index]-lengths[index-1]);
+  if(a.level!==b.level) return t<0.5?a:b;
+  return {x:a.x+(b.x-a.x)*t,y:a.y+(b.y-a.y)*t,level:b.level};
+}
+
+export function spawn(map, side, slot) {
+  const [x,y]=layouts[map][side];
+  const [dx,dy]=[[-11,-4],[0,-7],[11,-3],[-6,7],[6,7]][slot];
+  return nearestLane(map,point([x+dx,y+dy]));
+}
+
+// Conservative two-dimensional test. Transparent space is never a shot lane.
+export function clearLine(map, a, b) {
+  if (a.level !== b.level) return false;
+  // A ray touching a cell boundary must agree in both directions.
+  if (a.x>b.x || (a.x===b.x && a.y>b.y)) [a,b]=[b,a];
+  const { open } = graphFor(map);
+  const steps = Math.max(1,Math.ceil(distance(a,b)/2));
+  for (let i=0; i<=steps; i++) {
+    const x = Math.floor((a.x + (b.x-a.x)*i/steps)*size);
+    const y = Math.floor((a.y + (b.y-a.y)*i/steps)*size);
+    if (!open[(a.level==="lower"?count:0)+y*size+x]) return false;
+  }
+  return true;
+}

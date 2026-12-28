@@ -1,9 +1,10 @@
 import { NextResponse } from "next/server";
-import { db } from "@/lib/db";
+import { db, archiveDisabled } from "@/lib/db";
 
 export const dynamic = "force-dynamic";
 
 export async function GET() {
+  if (archiveDisabled) return NextResponse.json({ error: "Local preview" }, { status: 403 });
   try {
     const count = await db.matchRecord.count();
     const recent = await db.matchRecord.findMany({
