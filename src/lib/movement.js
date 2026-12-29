@@ -56,6 +56,12 @@ export function formation(map, teams, lanes, target, opening, executeAt, probe) 
         const path = route(map, start, anchor);
         anchor = nearestLane(map, walk(path, Math.max(0, path.length - (map === "Nuke" ? 35 : 17))));
       }
+      // A ramp defender and a lower-site anchor cover different floors.
+      // Both assignments are fixed before the T call and can rotate on info.
+      if (map === "Nuke" && ct) {
+        if (lane === "B") anchor = nearestLane(map, rank ? point([284, 184]) : point([298, 260], "lower"));
+        if (lane === "A") anchor = nearestLane(map, rank ? point([294, 275]) : point([267, 241]));
+      }
       const hold = offset(map, site, 30 + random() * 23, angle + (ct ? Math.PI : 0));
       const support = offset(map, site, 14 + rank * 3, slot * 2.4 + (ct ? Math.PI : 0));
       const lag = ct
@@ -213,6 +219,7 @@ export function buildMovement(round) {
         number: tracks.length + 1,
         death,
         legs,
+        lifts: (round.actions ?? []).filter((a) => a.id === p.id && a.height),
         looks: round.looks?.[p.id] ?? [],
         start: spawn(round.mapName, side, slot),
       });
@@ -222,7 +229,27 @@ export function buildMovement(round) {
   return { tracks, site, plant, possession: round.possession ?? [] };
 }
 
+export function raisedPoint(p, event, at) {
+  const t = (at - (event?.at ?? 0)) / 0.75;
+  const height =
+    event && event.at <= at && at < event.end
+      ? event.kind === "jump"
+        ? 4 * t * (1 - t) * event.height
+        : event.height
+      : 0;
+  if (height) return { ...p, lift: height };
+  if (!p.lift) return p;
+  const { lift, ...ground } = p;
+  return ground;
+}
 export function positionAt(track, elapsed) {
+  return raisedPoint(
+    groundAt(track, elapsed),
+    track.lifts?.find((a) => a.at <= elapsed && elapsed < a.end),
+    elapsed,
+  );
+}
+function groundAt(track, elapsed) {
   const leg = track.legs.findLast((l) => l.from <= elapsed);
   if (!leg) return track.start;
   return walk(leg.full, leg.offset + leg.pace * (Math.min(elapsed, leg.until) - leg.from));

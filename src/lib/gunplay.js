@@ -1,0 +1,168 @@
+import { random } from "./simulationRandom.js";
+import { traits } from "./playbook.js";
+import { clearLine, distance } from "./navigation.js";
+
+// Magazine, reserve, reload time, seconds per shot, base damage, armor multiplier.
+// Rounded values for this simulator, including the combined M4 and MP5 slots.
+const data = {
+  GLOCK: [20, 120, 2.25, 0.16, 30, 0.47],
+  USP: [12, 24, 2.2, 0.17, 35, 0.51],
+  P250: [13, 26, 2.2, 0.16, 38, 0.64],
+  TEC9: [18, 90, 2.5, 0.13, 33, 0.91],
+  FIVESEVEN: [20, 100, 2.2, 0.15, 32, 0.91],
+  DEAGLE: [7, 35, 2.2, 0.27, 53, 0.93],
+  MAC10: [30, 100, 2.6, 0.075, 29, 0.58],
+  MP9: [30, 120, 2.1, 0.07, 26, 0.6],
+  UMP45: [25, 100, 3.5, 0.09, 35, 0.65],
+  MP5: [30, 120, 2.9, 0.08, 27, 0.62],
+  BIZON: [64, 120, 2.4, 0.08, 27, 0.63],
+  GALIL: [35, 90, 3, 0.09, 30, 0.77],
+  FAMAS: [25, 90, 3.3, 0.09, 30, 0.7],
+  AK47: [30, 90, 2.45, 0.1, 36, 0.775],
+  M4: [30, 90, 3.1, 0.09, 33, 0.7],
+  SG553: [30, 90, 2.8, 0.11, 30, 0.99],
+  AUG: [30, 90, 3.8, 0.1, 28, 0.9],
+  AWP: [5, 30, 3.7, 1.46, 115, 0.975],
+};
+export function loadGun(id) {
+  const [capacity, reserve, seconds, interval, base, pen] = data[id] ?? data.GLOCK;
+  return {
+    id,
+    capacity,
+    rounds: capacity,
+    reserve,
+    seconds,
+    interval,
+    base,
+    pen,
+    next: 0,
+    reload: 0,
+    chain: 0,
+    last: -10,
+  };
+}
+export function serviceGun(bot, at, actions) {
+  const g = bot.gun;
+  if (g.reload && at >= g.reload) {
+    const n = Math.min(g.capacity - g.rounds, g.reserve);
+    g.rounds += n;
+    g.reserve -= n;
+    g.reload = 0;
+  }
+  if (g.reload || !g.reserve) return;
+  if (g.rounds === 0 || (!bot.engaged && at - g.last > 1 && g.rounds <= g.capacity * 0.38)) {
+    g.reload = at + g.seconds;
+    actions.push({
+      at,
+      id: bot.id,
+      kind: "reload",
+      end: g.reload,
+      loaded: Math.min(g.capacity, g.rounds + g.reserve),
+      weapon: g.id,
+      rounds: g.rounds,
+    });
+  }
+}
+export function acquisition(bot, edge, at) {
+  const t = traits(bot.p);
+  return Math.max(
+    0.11,
+    0.405 -
+      0.0025 * t.reaction +
+      (bot.leg?.pace > bot.speed * 0.58 ? 0.125 : 0) +
+      (bot.gun.id === "AWP" ? 0.065 : 0) -
+      0.11 * edge +
+      random() * 0.06 +
+      Math.max(0, (bot.blindUntil ?? 0) - at) * 0.42,
+  );
+}
+export function damageAt(g, part, loadout, gap) {
+  const armor = part === "head" ? loadout.helmet : part === "legs" ? false : loadout.armor;
+  const factor = part === "head" ? 4 : part === "legs" ? 0.75 : part === "arms" ? 0.91 : 1;
+  return Math.max(
+    1,
+    Math.floor(
+      g.base *
+        factor *
+        (armor ? g.pen : 1) *
+        Math.pow(g.id === "AWP" ? 0.99 : g.capacity <= 20 ? 0.87 : 0.973, gap / 50),
+    ),
+  );
+}
+export function hitPart(map, bot, target, gap, skill, when, moving) {
+  const g = bot.gun;
+  const awp = g.id === "AWP",
+    smg = bot.p.roundLoadout.weaponType === "smg";
+  const blind = when < (bot.blindUntil ?? 0);
+  const recoil = Math.min(0.36, Math.max(0, g.chain - 1) * 0.041) * (1.36 - bot.p.aim / 155);
+  const accuracy =
+    (awp ? 0.88 : 0.51) +
+    skill * 0.18 -
+    gap * (awp ? 0.0008 : smg ? 0.0036 : 0.0021) -
+    recoil -
+    (moving ? (smg ? 0.09 : 0.26) : 0);
+  if (random() > Math.max(0.04, Math.min(0.94, accuracy)) * (blind ? 0.09 : 1)) return null;
+  const roll = random();
+  const part =
+    roll < (awp ? 0.062 : 0.11 + bot.p.aim * 0.0019)
+      ? "head"
+      : roll < 0.71
+        ? "chest"
+        : roll < 0.86
+          ? "arms"
+          : "legs";
+  const height = { head: 64, chest: 44, arms: 40, legs: 19 }[part];
+  return clearLine(map, bot.pos, target.pos, 64, height) ? part : null;
+}
+// Process BOTH schedules in chronological order within each simulation tick.
+// No late bullet can fire after its shooter died. Surviving actors keep their magazine.
+export function volley({ map, t, ct, burst, at, skills, actions, impact }) {
+  const firing = [t, ct];
+  while (true) {
+    const bot = t.gun.next <= ct.gun.next ? t : ct;
+    const target = bot === t ? ct : t;
+    const g = bot.gun;
+    const when = g.next;
+    if (when > at) break;
+    if (g.reload || !g.rounds) {
+      g.next = Math.max(at + 0.01, g.reload);
+      continue;
+    }
+    if (when - g.last > 0.27) g.chain = 0;
+    const gap = distance(t.pos, ct.pos);
+    const moving =
+      (when - burst.from < 0.38 && burst.moving.includes(bot.id)) ||
+      (bot.lift?.kind === "jump" && when < bot.lift.end);
+    const part = hitPart(map, bot, target, gap, skills[firing.indexOf(bot)], when, moving);
+    g.rounds--;
+    g.chain++;
+    g.last = when;
+    g.next = when + g.interval;
+    const limit = gap < 38 ? 10 : gap < 78 ? 6 : 3;
+    if (g.chain >= limit || g.id === "DEAGLE") g.next += 0.23 + random() * 0.12;
+    const shot = {
+      kind: "shot",
+      id: bot.id,
+      target: target.id,
+      at: when,
+      weapon: g.id,
+      rounds: g.rounds,
+      part,
+      damage: part ? Math.min(target.p.hp, damageAt(g, part, target.p.roundLoadout, gap)) : 0,
+    };
+    actions.push(shot);
+    if (part && impact(bot, target, shot)) return true;
+  }
+  return false;
+}
+export function aligned(origin, first, behind) {
+  if (first.level !== behind.level || origin.level !== behind.level) return false;
+  const dx = first.x - origin.x,
+    dy = first.y - origin.y;
+  const len = Math.hypot(dx, dy);
+  if (len < 0.001) return false;
+  const x = behind.x - first.x,
+    y = behind.y - first.y;
+  const along = ((x * dx + y * dy) / len) * 500;
+  return along > 1 && along < 52 && (Math.abs(dx * y - dy * x) * 500) / len < 1.6;
+}

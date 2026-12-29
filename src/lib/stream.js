@@ -120,13 +120,13 @@ export function spreadNumbers(points, radius, width, height) {
 
 // Zoom the whole map layer, including the bitmap, deaths, C4 and traces.
 // During a replay keep both endpoints on screen with a fixed, stable camera.
-export function duelCamera(frag, view) {
+export function duelCamera(frag, view, limit=1.95) {
   const a = frag?.killerPositionSeed,
     b = frag?.victimPositionSeed;
   if (![a?.x, b?.x, a?.y, b?.y].every(Number.isFinite) || a.level !== b.level) return null;
   const u = (p) => (p.x - view.left) / view.width;
   const v = (p) => (p.y - view.top) / view.height;
-  const zoom = Math.min(1.95, 0.68 / Math.max(0.01, Math.abs(u(a) - u(b)), Math.abs(v(a) - v(b))));
+  const zoom = Math.min(limit, 0.68 / Math.max(0.01, Math.abs(u(a) - u(b)), Math.abs(v(a) - v(b))));
   if (zoom <= 1) return null;
   const center = (n) => Math.max(0, Math.min(1, (n * zoom - 0.5) / (zoom - 1)));
   return {

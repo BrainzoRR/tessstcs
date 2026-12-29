@@ -1,3 +1,5 @@
+import { title as tacticName } from "./MatchDesk";
+import { spottedBy } from "../lib/broadcast.js";
 import { useEffect, useRef } from "react";
 import { positionAt, canSee } from "../lib/movement.js";
 import { spreadNumbers, streamTime } from "../lib/stream.js";
@@ -12,6 +14,7 @@ export const palettes = {
 // entire match UI to render on every frame. Both floors use the same clock.
 export function Observer({ motion, view, frame, level }) {
   const ref = useRef(null);
+  const vision = motion.vision;
   const { movement, round, plan, started, palette: tint = palettes.classic } = motion;
   useEffect(() => {
     if (!frame.width || !frame.height) return;
@@ -119,6 +122,8 @@ export function Observer({ motion, view, frame, level }) {
     }
 
     let request;
+    const shots = (round.actions ?? []).filter((a) => a.kind === "shot");
+    const drops = (round.actions ?? []).filter((a) => a.kind === "drop" && a.pos.level === level);
     const draw = () => {
       const time = streamTime(plan, Date.now() - started);
       ctx.clearRect(0, 0, frame.width, frame.height);
@@ -142,8 +147,30 @@ export function Observer({ motion, view, frame, level }) {
         .map((t) => ({ t, p: positionAt(t, time) }))
         .filter((row) => row.p.level === level)
         .map(({ t, p }) => ({ t, p, x: x(p), y: y(p) }));
-      const labels = spreadNumbers(live, r, frame.width, frame.height);
+
       const clouds = areas.filter((e) => e.kind === "smoke" && e.elapsed <= time && time < e.until);
+      const labels = spreadNumbers(
+        spottedBy(round.mapName, vision, live, clouds, time),
+        r,
+        frame.width,
+        frame.height,
+      );
+      const ids = new Set(labels.map((row) => row.t.id));
+      for (const drop of drops) {
+        if (drop.at > time || vision) continue;
+        const item = round.actions.findLast((a) => a.index === drop.index && a.at <= time);
+        if (!item?.pos || item.pos.level !== level) continue;
+        ctx.save();
+        ctx.translate(x(item.pos), y(item.pos));
+        ctx.fillStyle = "#151f29dd";
+        ctx.fillRect(-r * 1.35, -r * 0.6, r * 2.7, r * 1.2);
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.font = "bold " + Math.max(7, r * 0.8) + "px Arial";
+        ctx.fillStyle = drop.weapon === "AWP" ? "#caa4ff" : "#e6edf7";
+        ctx.fillText(drop.weapon, 0, 0, r * 2.45);
+        ctx.restore();
+      }
       for (const { p, t, x: cx, y: cy } of labels) {
         const look = t.looks.findLast((o) => o.at <= time);
         if (!look) continue;
@@ -171,18 +198,31 @@ export function Observer({ motion, view, frame, level }) {
       }
       const firing = new Map();
       for (const burst of bursts) {
-        if (time < burst.from || time >= burst.until) continue;
+        if (time < burst.from || time >= burst.until || !ids.has(burst.ct) || !ids.has(burst.t)) continue;
         const { a, b } = burst;
         firing.set(burst.t, b);
         firing.set(burst.ct, a);
-        line(a, b, "#492312", Math.max(3, r * 0.52));
-        line(a, b, "#ffcc64", Math.max(1.8, r * 0.29));
-        const q = ((time - burst.from) * 4) % 1;
-        for (const t of [q, 1 - q])
-          circle(x(a) + (x(b) - x(a)) * t, y(a) + (y(b) - y(a)) * t, r * 0.32, "#fffbe7");
+        const shot = shots.findLast(
+          (o) =>
+            o.at <= time &&
+            o.at >= burst.from &&
+            time - o.at < 0.15 &&
+            ((o.id === burst.t && o.target === burst.ct) || (o.id === burst.ct && o.target === burst.t)),
+        );
+        if (!shot && shots.length) continue;
+        const [from, to] = shot?.id === burst.ct ? [b, a] : [a, b];
+        const q = shot ? Math.min(1, (time - shot.at) / 0.09) : 0.5;
+        const impact =
+          shot && !shot.part
+            ? { ...to, x: to.x + (from.y - to.y) * 0.07, y: to.y + (to.x - from.x) * 0.07 }
+            : to;
+        const tip = canSee(round.mapName, from, impact, clouds) ? impact : to;
+        line(from, tip, "#492312", Math.max(2, r * 0.46));
+        line(from, tip, shot?.part ? "#ffcf60" : "#fac785ab", Math.max(1.6, r * 0.24));
+        circle(x(from) + (x(tip) - x(from)) * q, y(from) + (y(tip) - y(from)) * q, r * 0.31, "#fffde6");
       }
       const possession = movement.possession.findLast((p) => p.at <= time);
-      if (possession?.pos?.level === level && (!plant || time < plant.elapsed)) {
+      if (!vision && possession?.pos?.level === level && (!plant || time < plant.elapsed)) {
         const pos = possession.pos;
         ctx.fillStyle = "#ff414b";
         ctx.fillRect(x(pos) - r, y(pos) - r * 0.7, r * 2, r * 1.4);
@@ -223,6 +263,12 @@ export function Observer({ motion, view, frame, level }) {
           circle(cx, cy, r * (1.43 + 0.4 * pulse), "#ff7f242e", "#ffb23c", 2);
         }
         circle(cx, cy, r, color, contact ? "white" : "#050a10", contact ? 2.8 : 1.6);
+        if (p.lift) {
+          ctx.fillStyle = "#fff";
+          ctx.font = "bold " + r + "px Arial";
+          ctx.textAlign = "center";
+          ctx.fillText("↑", cx, cy - 1.3 * r);
+        }
         if (p.under) {
           ctx.save();
           ctx.setLineDash([2, 2]);
@@ -262,7 +308,20 @@ export function Observer({ motion, view, frame, level }) {
     };
     draw();
     return () => display.cancelAnimationFrame(request);
-  }, [movement, round, plan, started, tint, frame, level, view.left, view.top, view.width, view.height]);
+  }, [
+    movement,
+    round,
+    plan,
+    started,
+    vision,
+    tint,
+    frame,
+    level,
+    view.left,
+    view.top,
+    view.width,
+    view.height,
+  ]);
   return <canvas className="cast-motion" ref={ref} aria-hidden="true" />;
 }
 
@@ -352,6 +411,12 @@ export function BroadcastIntro({ match, round, ru, sides }) {
             <h3>
               {match[key].name} <span>{sides[key]}</span>
             </h3>
+            {round.plans?.[key] && (
+              <p className="cast-tactics">
+                <span>{round.plans[key].coach} · {tacticName(round.plans[key].base, ru)} {round.plans[key].share}%</span>
+                <span>{round.plans[key].captain} · {tacticName(round.plans[key].field, ru)} {100 - round.plans[key].share}%</span>
+              </p>
+            )}
             {match[key].players.map((p, i) => (
               <div key={p.id} style={{ animationDelay: i * 85 + "ms" }}>
                 <b>{i + (key === "teamA" ? 1 : 6)}</b>

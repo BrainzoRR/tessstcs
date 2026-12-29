@@ -81,6 +81,19 @@ function median(values) {
 }
 let invalid = 0,
   travel = 0;
+const combat = {
+  shots: 0,
+  hits: 0,
+  withdrawals: 0,
+  boosts: 0,
+  jumps: 0,
+  reloads: 0,
+  denied: 0,
+  pickups: 0,
+  collaterals: 0,
+  feints: 0,
+  blindShots: 0,
+};
 const contacts = {
   nearbySamples: 0,
   noExchange: 0,
@@ -126,6 +139,29 @@ for (let i = 0; i < rounds; i++) {
   const { tracks } = buildMovement(s);
   const smoke = s.timeline.filter((e) => e.kind === "smoke");
   const clouds = (at) => smoke.filter((e) => e.elapsed <= at && e.until > at);
+  combat.pickups += s.economy.pickups.length;
+  combat.feints += s.timeline.filter((e) => e.fakeDefuse).length;
+  combat.collaterals += kills.filter((e) => e.collateral).length;
+  for (const a of s.actions) {
+    const type = {
+      disengage: "withdrawals",
+      jump: "jumps",
+      boost: "boosts",
+      reload: "reloads",
+      denyWeapon: "denied",
+    }[a.kind];
+    if (type) combat[type]++;
+    if (a.kind !== "shot") continue;
+    combat.shots++;
+    if (a.damage) combat.hits++;
+    const tick = Math.ceil(a.at / step) * step;
+    const pos = (id) =>
+      positionAt(
+        tracks.find((t) => t.id === id),
+        tick,
+      );
+    if (!canSee(s.mapName, pos(a.id), pos(a.target), clouds(tick))) combat.blindShots++;
+  }
   contacts.smokes += smoke.length;
   contacts.fire += s.timeline.filter((e) => e.grenade === "incendiary" || e.grenade === "molotov").length;
   for (const kill of kills) {
@@ -193,4 +229,32 @@ console.table(
     ct: median(r.gapCT),
   })),
 );
-console.log({ invalid, travel, ...contacts });
+console.log({ invalid, travel, ...contacts, ...combat });
+if (args.includes("--audit")) {
+  const reference = {
+    Ancient: [0.469, 25, 64, 0.612],
+    Anubis: [0.423, 40, 79, 0.632],
+    Cache: [0.535, 30, 77, 0.531],
+    Dust: [0.495, 40, 81, 0.524],
+    Inferno: [0.514, 40, 82, 0.581],
+    Mirage: [0.55, 35, 72, 0.471],
+    Nuke: [0.587, 30, 76, 0.46],
+    Overpass: [0.563, 40, 90, 0.44],
+  };
+  console.log("Simulation minus Major samples (percentage points and seconds)");
+  console.table(
+    Object.entries(results).map(([map, r]) => {
+      const [ct, first, plant, placed] = reference[map];
+      const delta = (rate, ref) => +(100 * (rate - ref)).toFixed(1);
+      return {
+        map,
+        ctPoints: delta(r.ctWins / r.n, ct),
+        firstSeconds: +(median(r.first) - first).toFixed(1),
+        plantSeconds: +(median(r.plants) - plant).toFixed(1),
+        plantPoints: delta(r.plants.length / r.n, placed),
+      };
+    }),
+  );
+  if (invalid || travel || contacts.noExchange || contacts.obscured || combat.blindShots)
+    process.exitCode = 1;
+}

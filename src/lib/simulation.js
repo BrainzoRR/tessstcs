@@ -1,6 +1,9 @@
+import {styles, bookOf,combineCalls,adjustPlan,callWeight} from "./playbook.js";
+import {volley} from "./gunplay.js";
+import {sightline} from "./contacts.js";
 import { assignLanes, tempo } from "./tempo.js";
 import { playBattle } from "./battle.js";
-import { planBuy, heroBuyer, reserveDrops, recoverWeapons, forecastBuy, prepareMind, settleMind } from "./teamModel.js";
+import { estimateBuy, planBuy, heroBuyer, reserveDrops, forecastBuy, prepareMind, settleMind } from "./teamModel.js";
 import { duelStrength, duelOdds } from "./duel.js";
 import { createRandomState, hasRandomState, random, withRandomState } from "./simulationRandom.js";
 
@@ -583,6 +586,7 @@ export function normalizeTeam(teamInput) {
   team.coach = {
     ...createBlankCoach(),
     ...team.coach,
+    playbook: bookOf(team.coach),
     id: team.coach?.id ?? uid("coach"),
     preferredMaps:
       team.coach?.preferredMaps
@@ -596,6 +600,9 @@ export function normalizeTeam(teamInput) {
     .map((player, index) => ({
       ...createBlankPlayer(index + 1),
       ...player,
+      playbook: bookOf(player),
+      style: styles.includes(player.style)?player.style:"auto",
+      reaction: Number.isFinite(player.reaction)?clamp(Math.round(player.reaction),0,100):null,
       id: player.id ?? uid("player"),
       role: ROLES.includes(player.role) ? player.role : ROLES[index % ROLES.length],
       age: clamp(Number(player.age ?? 22), 16, 45),
@@ -1877,6 +1884,8 @@ function prepareTeamForRound(teamStateInput, roundType) {
 function resetTeamForHalf(teamStateInput, side, money) {
   const teamState = deepClone(teamStateInput);
   teamState.side = side;
+  teamState.reads = [];
+  teamState.recentResults=[]; teamState.lastBuy=null;
   teamState.lossStreak = 0;
   teamState.lossLevel = money === 800 ? 1 : 0;
   teamState.moraleBoost = 0;
@@ -2005,7 +2014,7 @@ function buildTWinProbability(tTeamState, ctTeamState, mapName, tLoadoutValue, c
   return clamp(tScore / Math.max(0.01, tScore + ctScore), 0.08, 0.92);
 }
 
-function chooseStrategy(mapName, tTeamState, shareA) {
+function chooseStrategy(mapName, tTeamState, shareA, call) {
   const mapConfig = MAP_CONFIGS[mapName];
   const splitSite = random() < shareA ? "A" : "B";
   const fakeSite = random() < 1 - shareA ? "A" : "B";
@@ -2020,7 +2029,7 @@ function chooseStrategy(mapName, tTeamState, shareA) {
   const weighted = options.map((option) => ({
     ...option,
     weight:
-      option.weight *
+      option.weight * callWeight(call,option) *
       (option.id === "midControl" ? average(tTeamState.players.map((player) => player.gameSense)) / 80 : 1) *
       (option.id === "fake" ? average(tTeamState.players.map((player) => player.utility)) / 82 : 1) *
       (option.id === "split" ? average(tTeamState.players.map((player) => player.entry)) / 85 : 1),
@@ -2128,89 +2137,26 @@ function createRoundFlags(teamAState, teamBState) {
   return flags;
 }
 
-function maybeSupportChipDamage(teamState, excludedPlayerId, target, roundFlags, nearby) {
-  const helpers = getAlivePlayers(teamState).filter((player) => player.id !== excludedPlayerId && nearby(player));
-
-  if (!helpers.length || random() > 0.6) {
-    return null;
-  }
-
-  const helper = weightedPick(helpers, (player) => player.utility + player.gameSense + player.aim);
-  const chipDamage = Math.min(Math.max(0, target.hp - 1), Math.round(rand(8, 22) * (helper.aim / 100)));
-  if (!chipDamage) return null;
-  target.hp -= chipDamage;
-  helper.stats.damage += chipDamage;
-  roundFlags[helper.id].damage += chipDamage;
-
-  return { helper, chipDamage };
-}
-
 function getTeamKillCount(teamState, roundFlags) {
   return sum(teamState.players.map((player) => roundFlags[player.id].kills));
 }
 
 function resolveDuelEvent({
-  attacker,
-  defender,
-  attackerTeamKey,
-  defenderTeamKey,
-  teamStates,
-  phase,
-  angle, seeds, nearby, range, edge,
-  site,
-  logs,
-  elapsed,
-  roundFlags,
-  firstKillTaken,
-  flashSupport,
-  lastDeath,
-  tacticalPenalty,
-  timeline,
+  winner, loser, winnerTeamKey, loserTeamKey, teamStates, phase, shot,
+  angle, seeds, range, site, logs, elapsed, roundFlags,
+  firstKillTaken, flashSupport, lastDeath, tacticalPenalty, timeline,
 }) {
-  const attackerTeam = teamStates[attackerTeamKey];
-  const defenderTeam = teamStates[defenderTeamKey];
-
-  function strength(player, team, key, initiative) {
-    const leader = team.players.find((p) => p.alive && (p.isCaptain || p.role === "IGL"));
-    return duelStrength(player, getWeapon(player.roundLoadout.weaponId), {
-      phase, range, initiative, alive: getAlivePlayers(team).length,
-      flash: initiative ? flashSupport : null,
-      form: consistencyRoll(player) * (player.mapForm ?? 1),
-      tactics: (team.side==="T" ? edge : -edge)*.45 + (player.mentalEdge ?? 0) + tacticalPenalty[key]
-        + (leader ? 0.08 : 0) + hotStreakBonus(player) * 2,
-    });
-  }
-  const chance = duelOdds(strength(attacker, attackerTeam, attackerTeamKey, true),
-    strength(defender, defenderTeam, defenderTeamKey, false));
-  const attackerWins = random() < chance;
-  const winner = attackerWins ? attacker : defender;
-  const loser = attackerWins ? defender : attacker;
-  const winnerTeam = attackerWins ? attackerTeam : defenderTeam;
-  const loserTeam = attackerWins ? defenderTeam : attackerTeam;
-  const winnerTeamKey = attackerWins ? attackerTeamKey : defenderTeamKey;
-  const loserTeamKey = attackerWins ? defenderTeamKey : attackerTeamKey;
-  const zone = angle[loserTeam.side];
-  const killerZone = angle[winnerTeam.side];
+  const winnerTeam=teamStates[winnerTeamKey], loserTeam=teamStates[loserTeamKey];
+  const zone = angle[loserTeam.side], killerZone = angle[winnerTeam.side];
   const weapon = getWeapon(winner.roundLoadout.weaponId);
-  const headshot = random() < (weapon.type === "awp" ? 0.06 : clamp(winner.aim / 158, 0.12, 0.65));
-  // A lethal burst removes the victim's remaining HP, not nominal weapon
-  // overkill. Return fire and support chips cannot damage below one HP.
-  const damage = loser.hp;
-  const returnDamage = Math.min(Math.max(0, winner.hp - 1),
-    random() < 0.72 ? Math.round(rand(14, 58) * (loser.aim / 100)) : 0);
-
+  const headshot = shot.part==="head";
+  const damage = shot.damage;
   loser.alive = false;
-  loser.hp = 0;
-  winner.hp = clamp(winner.hp - returnDamage, 1, 100);
   winner.stats.kills += 1;
-  winner.stats.damage += damage;
-  winner.roundRewards += getWeapon(winner.roundLoadout.weaponId).killReward;
+  winner.roundRewards += weapon.killReward;
   loser.stats.deaths += 1;
-  loser.stats.damage += returnDamage;
   roundFlags[winner.id].kills += 1;
-  roundFlags[winner.id].damage += damage;
   roundFlags[winner.id].gotKill = true;
-  roundFlags[loser.id].damage += returnDamage;
   roundFlags[loser.id].died = true;
 
   if (headshot) {
@@ -2226,7 +2172,7 @@ function resolveDuelEvent({
     winner.stats.entriesWon += 1;
   }
 
-  if (attackerWins && flashSupport && flashSupport.id !== winner.id &&
+  if (flashSupport && flashSupport.id !== winner.id &&
       winnerTeam.players.some((player) => player.id === flashSupport.id)) {
     flashSupport.stats.assists += 1;
     flashSupport.stats.flashAssists += 1;
@@ -2244,7 +2190,7 @@ function resolveDuelEvent({
     elapsed - lastDeath.elapsed <= 5;
   if (traded) roundFlags[lastDeath.victimId].traded = true;
 
-  if (returnDamage >= 26) roundFlags[winner.id].damager = loser;
+
   const killerPositionSeed = seeds[winnerTeam.side];
   const victimPositionSeed = traded ? lastDeath.killerPositionSeed : seeds[loserTeam.side];
   const prefix = traded ? `${winner.nickname} trades out ${loser.nickname}` : `${winner.nickname} picks off ${loser.nickname}`;
@@ -2277,33 +2223,16 @@ function resolveDuelEvent({
         zone,
         site,
         damage,
-        returnDamage,
-        flashAssistId: attackerWins && flashSupport?.id !== winner.id ? flashSupport?.id ?? null : null,
+        hitPart: shot.part,
+        collateral: Boolean(shot.collateral),
+        flashAssistId: flashSupport?.id !== winner.id ? flashSupport?.id ?? null : null,
         phase,
         weaponLabel: getWeapon(winner.roundLoadout.weaponId).label,
       },
     }
   );
 
-  const supportChip = maybeSupportChipDamage(loserTeam, loser.id, winner, roundFlags, nearby);
-  if (supportChip) {
-    elapsedLog(
-      logs,
-      elapsed,
-      `${supportChip.helper.nickname} tags ${winner.nickname} for ${supportChip.chipDamage} in the trade attempt`,
-      "damage",
-      {
-        timeline,
-        snapshot: buildPlaybackSnapshot(teamStates),
-        meta: {
-          actorId: supportChip.helper.id,
-          victimId: winner.id,
-        },
-      }
-    );
-  }
-
-  if (loser.role === "IGL" && getTeamKillCount(loserTeam, roundFlags) === 0 && phase === "early") {
+  if (loser.isCaptain && getTeamKillCount(loserTeam, roundFlags) === 0 && phase === "early") {
     tacticalPenalty[loserTeamKey] = (tacticalPenalty[loserTeamKey] ?? 0) - 0.05;
     elapsedLog(
       logs,
@@ -2514,7 +2443,11 @@ function simulateRoundInternal(teamAStateInput, teamBStateInput, mapName, econom
       ? { teamA: round(tWinProbability, 3), teamB: round(1 - tWinProbability, 3) }
       : { teamA: round(1 - tWinProbability, 3), teamB: round(tWinProbability, 3) };
   const timing = tempo(mapName, random(), rand(-0.24,0.24));
-  const strategy = chooseStrategy(mapName, teamStates[tKey], timing.shareA);
+  const plans = Object.fromEntries([tKey,ctKey].map(k=>[k,combineCalls(teamStates[k],mapName,roundContext.timeoutCalled===k)]));
+  const attack=plans[tKey],defense=plans[ctKey];
+  adjustPlan(timing,attack,defense);
+  const strategy = chooseStrategy(mapName, teamStates[tKey], timing.shareA,attack);
+  if(strategy.id==="fake" && attack.double)strategy.label="double "+strategy.label;
   let elapsed = 1;
   const plantSite =
     strategy.id === "fake"
@@ -2578,13 +2511,17 @@ function simulateRoundInternal(teamAStateInput, teamBStateInput, mapName, econom
     ...assignLanes(teamStates[tKey].players, "T", strategy, plantSite),
     ...assignLanes(teamStates[ctKey].players, "CT", strategy, plantSite),
   };
+  if(defense.stack && random()<.72) {
+    const rotator=teamStates[ctKey].players.find(p=>lanes[p.id]==="Mid");
+    if(rotator)lanes[rotator.id]=defense.stack;
+  }
   const probe = ["split","midControl"].includes(strategy.id) ? "Mid" : strategy.site;
   const emit = (at, kind, label, meta) => {
     elapsedLog(logs,at,label,kind,{timeline,snapshot:buildPlaybackSnapshot(teamStates),meta});
     return timeline.at(-1);
   };
   const battle=playBattle({
-    map:mapName,teams:teamStates,lanes,target:plantSite,probe,fake:strategy.id==="fake"?strategy.site:null,timing,emit,consume:consumeUtility,
+    map:mapName,teams:teamStates,lanes,attack,defense,catalog:WEAPON_CATALOG,refresh:updateInventoryMeta,target:plantSite,probe,fake:strategy.id==="fake"?strategy.site:null,timing,emit,consume:consumeUtility,
     damage(event,player,at) {
       const thrower=[...teamStates[tKey].players,...teamStates[ctKey].players].find(p=>p.id===event.actorId);
       if (teamStates[tKey].players.includes(thrower)===teamStates[tKey].players.includes(player)) return;
@@ -2596,29 +2533,62 @@ function simulateRoundInternal(teamAStateInput, teamBStateInput, mapName, econom
       roundFlags[player.id].damager=thrower;
       emit(at,"damage",thrower.nickname+" burns "+player.nickname,{actorId:thrower.id,victimId:player.id,damage,fireDamage:true});
     },
-    duel({t,ct,at,edge,angle,phase,site,range,nearby,lastDeath}) {
+    duel({t,ct,at,edge,angle,phase,site,range,nearby,lastDeath,burst,actions,collateral}) {
       elapsed=at;
-      const first = random() < clamp(0.5 + edge * 0.36, 0.1, 0.9);
-      const attacker=first?t.p:ct.p, defender=first?ct.p:t.p;
-      const attackerTeamKey=first?tKey:ctKey,defenderTeamKey=first?ctKey:tKey;
-      const attacking=teamStates[attackerTeamKey],defending=teamStates[defenderTeamKey];
-      if (!lastDeath) {
-        maybeUtilityDamage(attacking,defender,angle[defending.side],site,teamStates,roundFlags,logs,timeline,at,nearby);
-        maybeUtilityDamage(defending,attacker,angle[attacking.side],site,teamStates,roundFlags,logs,timeline,at,nearby);
-      }
-      const flashSupport=maybeFlashSupport(attacking,attacker,nearby);
-      if (flashSupport) {
-        emit(at,"flash",flashSupport.nickname+" flashes "+defender.nickname,{
-          actorId:flashSupport.id,victimId:defender.id,zone:angle[defending.side],site,
+      if (!burst.started) {
+        burst.started=true;
+        const first=random()<clamp(.5+edge*.38,.12,.88);
+        const attacker=first?t:ct, defender=first?ct:t;
+        if(!lastDeath && !burst.retry) {
+          maybeUtilityDamage(teamStates[attacker.team],defender.p,angle[defender.side],site,teamStates,roundFlags,logs,timeline,at,nearby);
+        }
+        const flash=maybeFlashSupport(teamStates[attacker.team],attacker.p,nearby);
+        if(flash) {
+          defender.blindUntil=at+.45+flash.utility*.007;
+          defender.flasher=flash;
+          emit(at,"flash",flash.nickname+" flashes "+defender.p.nickname,{
+            actorId:flash.id,victimId:defender.id,zone:angle[defender.side],site,blindUntil:defender.blindUntil,
+          });
+        }
+        burst.skills=[t,ct].map(bot=>{
+          const p=bot.p, team=teamStates[bot.team];
+          return duelStrength(p,getWeapon(p.roundLoadout.weaponId),{
+            phase,range,initiative:attacker===bot,alive:getAlivePlayers(team).length,flash:null,
+            form:consistencyRoll(p)*(p.mapForm??1),
+            tactics: (bot.ct?-edge:edge)*.27 + (p.mentalEdge??0)+tacticalPenalty[bot.team]+hotStreakBonus(p)*2
+              +(team.players.some(q=>q.alive && q.isCaptain)?.04:0)
+          })-.4;
         });
       }
-      const death=resolveDuelEvent({
-        attacker,defender,attackerTeamKey,defenderTeamKey,teamStates,phase,range,angle,
-        seeds:{T:t.pos,CT:ct.pos},edge,nearby,site,logs,elapsed,roundFlags,
-        firstKillTaken:Boolean(lastDeath),flashSupport,lastDeath,tacticalPenalty,timeline,
-      });
-      maybeClutch(tKey,ctKey);
-      maybeClutch(ctKey,tKey);
+      let death=null;
+      function hit(bot,other,shot) {
+        const p=bot.p,v=other.p,d=shot.damage;
+        v.hp-=d;
+        p.stats.damage+=d;
+        roundFlags[p.id].damage+=d;
+        const flag=roundFlags[v.id];
+        flag.hurtBy??=new Map();
+        flag.hurtBy.set(p,(flag.hurtBy.get(p)??0)+d);
+        if(flag.hurtBy.get(p)>=26 && v.hp>0)flag.damager=p;
+        if(v.hp>0){
+          emit(at,"damage",p.nickname+" → "+v.nickname+" −"+d,{actorId:p.id,victimId:v.id,damage:d,hitPart:shot.part,weaponLabel:p.roundLoadout.weaponLabel,gunHit:true});
+          return false;
+        }
+        const pair=bot.ct?[other,bot]:[bot,other];
+        const sight=shot.collateral?sightline(mapName,pair[0].pos,pair[1].pos):{site,angle};
+        death=resolveDuelEvent({winner:p,loser:v,winnerTeamKey:bot.team,loserTeamKey:other.team,teamStates,
+          shot,phase:shot.collateral?"site":phase,range,...sight,
+          seeds:{T:pair[0].pos,CT:pair[1].pos},logs,elapsed,roundFlags,
+          firstKillTaken:Boolean(lastDeath||death),flashSupport:at<=other.blindUntil?other.flasher:null,
+          lastDeath:death??lastDeath,tacticalPenalty,timeline});
+        if(!shot.collateral && shot.weapon==="AWP")collateral(bot,other,shot,hit);
+        return true;
+      }
+      volley({map:mapName,t,ct,at,burst,actions,skills:burst.skills,impact:hit});
+      if(death) {
+        maybeClutch(tKey,ctKey);
+        maybeClutch(ctKey,tKey);
+      }
       return death;
     },
   });
@@ -2656,7 +2626,14 @@ function simulateRoundInternal(teamAStateInput, teamBStateInput, mapName, econom
     }
   }
 
-  const pickups = recoverWeapons(teamStates, timeline, winnerKey, WEAPON_CATALOG, updateInventoryMeta);
+  const pickups=battle.pickups;
+  // Only confirmed plants and witnessed attacks teach the defense a site.
+  const observed=plantedAt?plantSite:timeline.findLast(e=>e.kind==="kill" && e.site===plantSite)?.site;
+  for(const key of [tKey,ctKey]){
+    const team=teamStates[key];
+    team.lastBuy=roundContext.roundType[key];
+    team.reads=[...(team.reads??[]),key===tKey?plantSite:observed??"unknown"].slice(-4);
+  }
   settleMind(teamStates[winnerKey], roundFlags, true, upset, clutchWinner);
   settleMind(teamStates[loserKey], roundFlags, false, upset, null);
   const settledWinner = settleTeamAfterRound(teamStates[winnerKey], {
@@ -2735,6 +2712,7 @@ function simulateRoundInternal(teamAStateInput, teamBStateInput, mapName, econom
         hero: { teamA: preparedTeamA.hero, teamB: preparedTeamB.hero },
         nextBuy: { teamA: forecastBuy(nextTeamA), teamB: forecastBuy(nextTeamB) },
         spent: { teamA: preparedTeamA.totalSpent, teamB: preparedTeamB.totalSpent },
+        predictedPrimaries:{teamA:estimateBuy(teamAStateInput),teamB:estimateBuy(teamBStateInput)},
         pickups, plantBonus, loserBonus, winnerPayout,
         teamAEquipmentValue: preparedTeamA.totalLoadoutValue,
         teamBEquipmentValue: preparedTeamB.totalLoadoutValue,
@@ -2773,7 +2751,8 @@ function simulateRoundInternal(teamAStateInput, teamBStateInput, mapName, econom
           : null,
       highlight,
       strategy: strategy.label,
-      lanes, executeAt, orders, bursts, possession, looks:battle.looks,
+      plans, actions:battle.actions, lanes, executeAt, orders, bursts, possession, looks:battle.looks,
+      shooting:battle.shooting, paths:battle.paths,
     },
   };
 }

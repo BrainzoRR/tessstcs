@@ -1,4 +1,7 @@
 "use client";
+import {TacticalDesk, PlayerStyle, FlowLine, MovementChart} from "./MatchDesk";
+import {scouting,period} from "../lib/scouting.js";
+import {effect,weaponFrame,priorClutches} from "../lib/broadcast.js";
 import { createPortal } from "react-dom";
 import { roundStats } from "../lib/roundStats.js";
 import { clearLine, location } from "../lib/navigation.js";
@@ -765,6 +768,7 @@ function App() {
       }
     }
 
+    if(effect(ctx,cue))return;
     const presets = {
       kill: [
         { frequency: 760, duration: 0.05, type: "triangle", gain: 0.05 },
@@ -832,6 +836,12 @@ function App() {
     }
 
     const cue =
+      currentEvent.bombExploded?"blast":
+      currentEvent.gunHit?"shot":
+      currentEvent.kind==="smoke"?"smoke":
+      currentEvent.kind==="flash"?"flash":
+      currentEvent.grenade==="he"?"grenade":
+      currentEvent.grenade==="molotov"||currentEvent.grenade==="incendiary"?"fire":
       currentEvent.kind === "kill"
         ? "kill"
         : currentEvent.bombPlanted
@@ -2336,6 +2346,7 @@ function MapPreferenceEditor({ title, maps, onChange }) {
 }
 
 function PlayerEditorCard({ player, players, onChange, onRemove, onSetCaptain }) {
+  const {language}=useI18n();
   const totalRating = compositeRating(player);
   return (
     <div className="rounded-2xl border border-border bg-card/70 p-4">
@@ -2429,6 +2440,7 @@ function PlayerEditorCard({ player, players, onChange, onRemove, onSetCaptain })
         <StatSlider label="Entry Fragging" value={player.entry} onChange={(value) => onChange({ ...player, entry: value })} />
         <StatSlider label="Consistency" value={player.consistency} onChange={(value) => onChange({ ...player, consistency: value })} />
       </div>
+      <PlayerStyle player={player} onChange={onChange} ru={language==="ru"}/>
     </div>
   );
 }
@@ -2447,7 +2459,7 @@ function TeamsView({
   onExport,
   onImport,
 }) {
-  const { t } = useI18n();
+  const { t,language } = useI18n();
   const logoInputRef = useRef(null);
   const rosterWarning = teamDraft.players.length !== 5 ? "Teams must have exactly 5 players to enter match setup." : null;
 
@@ -2715,6 +2727,7 @@ function TeamsView({
             </div>
           </div>
         </Panel>
+        <TacticalDesk team={teamDraft} update={updateDraft} ru={language==="ru"}/>
         <div className={classNames("grid gap-6", mobile ? "grid-cols-1" : "grid-cols-2")}>
           <MapPreferenceEditor
             title="Captain / Team Preferred Maps"
@@ -4296,6 +4309,7 @@ function StreamMatchView(props) {
   const [output,setOutput]=useState(null);
   const [blocked,setBlocked]=useState(false);
   const [zoom,setZoom]=useState(true);
+  const [vision,setVision]=useState("");
   useEffect(()=>{
     if(!output)return;
     const closed=()=>setOutput(null);
@@ -4320,13 +4334,13 @@ function StreamMatchView(props) {
     setOutput(popup);
   }
   return <>
-    <StreamFeed {...props} zoom={zoom} toggleZoom={()=>setZoom(!zoom)} output={output} blocked={blocked} toggleOutput={toggleOutput}/>
-    {output && !output.closed && createPortal(<StreamFeed {...props} cleanOutput zoom={zoom}/>,output.document.body)}
+    <StreamFeed {...props} vision={vision} setVision={setVision} zoom={zoom} toggleZoom={()=>setZoom(!zoom)} output={output} blocked={blocked} toggleOutput={toggleOutput}/>
+    {output && !output.closed && createPortal(<StreamFeed {...props} vision={vision} cleanOutput zoom={zoom}/>,output.document.body)}
   </>;
 }
 
 function StreamFeed({
-  cleanOutput=false,zoom,toggleZoom,output,blocked,toggleOutput,
+  cleanOutput=false,vision,setVision,zoom,toggleZoom,output,blocked,toggleOutput,
   match, activeMap, latestRound, teamAPlayers, teamBPlayers, visibleEvents, playing,
   layoutMode, onLayoutModeChange, presentationMode, onPresentationModeChange,
   killFeedEntries, playbackRate, onPlaybackRateChange, soundDesignEnabled, onSoundDesignChange,
@@ -4357,8 +4371,11 @@ function StreamFeed({
   const elapsed = plan ? streamTime(plan,ms) : 0;
   const replay = plan?.decisive && ms>=plan.replayStart && ms<plan.replayEnd;
   const palette=palettes[match.streamPalette]??palettes.classic;
-  const motion = movement && { movement, round:latestRound, palette, plan, started:playback.started,
-    focus: replay && zoom ? plan.decisive : null };
+  const graph=useMemo(()=>buildExpectancySeries(latestRound,activeMap.mapName),[latestRound,activeMap.mapName]);
+  const focus=plan && !vision && latestRound.bursts?.find(b=>elapsed>=b.from && elapsed<=b.until+.7);
+  const motion = movement && { movement, round:latestRound, palette, plan, vision, started:playback.started,
+    focus: !zoom||vision?null:replay?plan.decisive:focus?{killerPositionSeed:focus.a,victimPositionSeed:focus.b}:null,
+    live:!replay };
   const intermission = playback?.completed && plan && ms>=plan.replayEnd;
   const replayEvents = replay ? latestRound.timeline.filter(e=>e.elapsed<=elapsed) : null;
   const inCombat=plan && latestRound.bursts?.find(b=>elapsed>=b.from && elapsed<=b.until);
@@ -4368,7 +4385,7 @@ function StreamFeed({
   const state = streamState(latestRound, visibleEvents, playing);
   const replayFrame = replay && (replayEvents.at(-1)?.snapshot ?? latestRound.startLoadouts);
   const feed = replay ? killFeedEntries.filter(e=>e.elapsed<=elapsed) : killFeedEntries;
-  const chance = replay ? buildExpectancySeries(latestRound,activeMap.mapName)[replayEvents.length]?.teamA ?? odds
+  const chance = replay ? graph[replayEvents.length]?.teamA ?? odds
     : state.finished ? (state.winner==="teamA"?100:0) : odds;
   const plant = (replayEvents ?? visibleEvents).find(e=>e.bombPlanted);
   const bomb = replay ? plant?.plantSite : state.bomb;
@@ -4392,6 +4409,8 @@ function StreamFeed({
   const latest = feed[0];
   const winner = teams.find((team) => team.key === state.winner);
   const clutch = teams.find((team) => team.alive === 1);
+  const solo = clutch?.players.find((p) => p.alive);
+  const record = priorClutches(activeMap.rounds, round, clutch?.key, solo);
   const reason = ru ? ({ "bomb exploded": "Взрыв", defuse: "Обезвреживание", time: "Время", elimination: "Ликвидация" })[latestRound?.reason]
     : reasonLabel(latestRound?.reason);
   const streak = latest && feed.filter(e=>e.killerId===latest.killerId).length;
@@ -4406,11 +4425,11 @@ function StreamFeed({
     : activeAreas.some(e=>e.kind==="smoke") && visibleEvents.at(-1)?.kind==="smoke" ? (ru?"Дым · ":"Smoke · ")+visibleEvents.at(-1).zone
     : state.strategy ?? (plan ? (ru?"Выход со спавна":"Deployment") : (ru?"Закупка":"Freeze time"));
   const assets = RADAR_ASSETS[activeMap.mapName];
-  const level = replay && assets.lower ? plan.decisive.victimPositionSeed.level : inCombat && assets.lower ? inCombat.a.level
+  const level = !vision && replay && assets.lower ? plan.decisive.victimPositionSeed.level : !vision && inCombat && assets.lower ? inCombat.a.level
     : bomb && assets.lower ? (bomb === "B" ? "lower" : "upper")
     : displayedMarkers.at(-1)?.level ?? "upper";
   const ninja = winner && latestRound.reason==="defuse" && teams.find(team=>team.side==="T").alive>=2;
-  const highlight = winner && (mvp?.kills===5 ? "ACE" : ninja ? "NINJA DEFUSE" : latestRound.clutch ?
+  const highlight = winner && (mvp?.kills===5 ? "ACE" : latestRound.roundType[winner.key]==="eco" ? "ECO WIN" : ninja ? "NINJA DEFUSE" : latestRound.clutch ?
     "CLUTCH  ·  1v"+latestRound.clutch.size : winner.alive===5 ? "FLAWLESS" : null);
   const levels = assets.lower ? [level, level === "lower" ? "upper" : "lower"] : ["upper"];
   return (
@@ -4421,6 +4440,10 @@ function StreamFeed({
         {plan ? <small>≈ {match.streamMinutes ?? 10} {ru?"мин / карта":"min / map"}</small>
           : <PlaybackSpeedSwitch compact value={playbackRate} onChange={onPlaybackRateChange} />}
         <SoundDesignSwitch enabled={soundDesignEnabled} onToggle={onSoundDesignChange} />
+        {plan&&<select aria-label={ru?"Обзор радара":"Radar vision"} className="cast-output" value={vision} onChange={e=>setVision(e.target.value)}>
+          <option value="">{ru?"Все игроки":"All players"}</option>
+          <option value="teamA">{match.teamA.tag} · POV</option><option value="teamB">{match.teamB.tag} · POV</option>
+        </select>}
         <button className="cast-output" type="button" aria-pressed={zoom} onClick={toggleZoom}>{ru?"Зум":"Zoom"} {zoom?"✓":"–"}</button>
         <button className="cast-output" type="button" aria-pressed={!!output} onClick={toggleOutput}>
           {output?(ru?"Закрыть OBS":"Close OBS"):(ru?"Окно OBS":"OBS window")}
@@ -4444,7 +4467,7 @@ function StreamFeed({
         <StreamTeam team={b} />
       </header>
       <div className="cast-stage">
-        <StreamRoster data={a} latest={latest} feed={feed} />
+        <StreamRoster elapsed={elapsed} round={latestRound} data={a} latest={latest} feed={feed} />
         <div className="cast-center">
           <div className="cast-meta">
             <strong>{activeMap.mapName}</strong>
@@ -4453,6 +4476,7 @@ function StreamFeed({
               <div data-side={b.side}><i data-side={a.side} style={{width:chance+"%"}}/></div>
               <b data-side={b.side}>{100-chance}%</b>
             </div>
+            <FlowLine points={graph.slice(0,1+(replayEvents??visibleEvents).length)} side={a.side}/>
             <span className="cast-history">{activeMap.rounds.slice(-12).map(r=>
               <i key={r.roundNumber} data-side={r.winnerSide} title={r.displayRound+" · "+match[r.winnerKey].tag}/>)}</span>
             <span className="cast-live">{replay ? "Replay" : playing ? "Live" : "Semi-live"}</span>
@@ -4487,14 +4511,15 @@ function StreamFeed({
             {!clean && <button type="button" aria-label="Expand radar" onClick={() => setExpanded(true)}><Maximize size={16} /></button>}
           </div>
           <div className="cast-status" data-side={winner?.side} data-bomb={Boolean(bomb)}>
-            <strong>{status}</strong>
+            <strong>{vision?match[vision].tag+" · ":null}{status}</strong>
             {!winner && clutch && <span>{a.alive === b.alive ? "1 v 1" :
-              (clutch.players.find((p) => p.alive)?.nickname + "  1 v " + Math.max(a.alive, b.alive))}</span>}
+              (solo.nickname + "  1 v " + Math.max(a.alive, b.alive))}
+              {record && a.alive !== b.alive && (ru ? " · Клатчи " : " · Clutches ") + record}</span>}
             {!winner && !clutch && latest && <span>{streak>1 ? latest.killerNickname+" · "+(streak===5?"ACE":streak+"K") : latest.zoneLabel}</span>}
             {winner && latestRound.clutch && <span>{latestRound.clutch.nickname} · 1 v {latestRound.clutch.size}</span>}
           </div>
         </div>
-        <StreamRoster data={b} latest={latest} feed={feed} />
+        <StreamRoster elapsed={elapsed} round={latestRound} data={b} latest={latest} feed={feed} />
       </div>
       <footer className="cast-feed">
         <div className="cast-feed-title"><Crosshair size={18} />{ru ? "Фраги" : "Kill feed"}</div>
@@ -4534,22 +4559,24 @@ function StreamTeam({ team: data }) {
   );
 }
 
-function StreamRoster({ data, latest, feed }) {
+function StreamRoster({ data, latest, feed,elapsed,round }) {
   const { team, key, side, players, bank, buy } = data;
   return (
     <div className="cast-roster" data-side={side} data-reverse={key === "teamB"}>
       <div className="cast-bank"><b>{team.tag} &nbsp; / &nbsp; {buy}</b><span>{formatMoney(bank)}</span></div>
       {players.map((player,index) => {
+        const gun=weaponFrame(round,player.id,elapsed);
         const kills = feed.filter((kill) => kill.killerId === player.id).length;
         return (
           <div key={player.id} className="cast-player" data-dead={!player.alive} data-hot={latest?.killerId === player.id}>
+            {player.alive&&(gun.reload||gun.flash)&&<i className="cast-action" data-flash={gun.flash} style={{width:gun.progress*100+"%"}}/>}
             <div className="cast-row">
               <i className="cast-number">{index+(key==="teamA"?1:6)}</i>
               <strong>{player.nickname}</strong>
               {data.economy?.hero?.[key]===player.id ? <em>HERO</em> :
                 data.economy?.drops?.[key]?.some(d=>d.to===player.id) && <em>↓</em>}
               {kills > 0 && <em>{kills}K</em>}
-              <b>{player.alive ? player.weaponLabel : <Skull size={18} />}</b>
+              <b>{player.alive ? gun.flash?"FLASH":gun.reload?"RELOAD":player.weaponLabel+(gun.rounds!=null?" · "+gun.rounds:"") : <Skull size={18} />}</b>
             </div>
             <div className="cast-details">
               <span>{team.players.find((p) => p.id === player.id)?.isCaptain ? "★ " : ""}{shortRoleLabel(player.role)}</span>
@@ -5726,7 +5753,7 @@ function RadarImageStage({
   const areaRef = useRef(null);
   const viewBox = getRadarViewBox(mapName, level);
   const bomb = bombSite && location(mapName,"site",bombSite,"plant");
-  const camera = motion?.focus?.victimPositionSeed?.level===level && !compact ? duelCamera(motion.focus, viewBox):null;
+  const camera = motion?.focus?.victimPositionSeed?.level===level && !compact ? duelCamera(motion.focus, viewBox,motion.live?1.32:1.95):null;
   const [imageFrame, setImageFrame] = useState({ left: 0, top: 0, width: 0, height: 0 });
 
   useLayoutEffect(() => {
@@ -5775,7 +5802,7 @@ function RadarImageStage({
           top: imageFrame.top,
           width: imageFrame.width,
           height: imageFrame.height,
-          transition: "transform 400ms ease-out",
+          transition: "transform 340ms ease-out, transform-origin 380ms ease-out",
           ...camera,
         }}
       >
@@ -6653,6 +6680,10 @@ function StatsView({ filters, onFiltersChange, options, overview, stats, mobile 
     { id: "positions", label: ru?"Позиции":"Positions" },
     { id: "utility", label: ru?"Гранаты и размены":"Utility & trades" },
     { id: "duels", label: ru?"Личные встречи":"Head to head" },
+    { id:"leaders",label:"Top 20" },
+    { id:"splits",label:ru?"Стороны и топ-5":"Sides & Top 5" },
+    { id:"arms",label:ru?"Оружие":"Weapons" },
+    { id:"routes",label:ru?"Маршруты":"Routes" },
     { id: "form", label: ru?"Форма":"Form" },
   ];
 
@@ -6822,10 +6853,13 @@ function StatsView({ filters, onFiltersChange, options, overview, stats, mobile 
   ];
 
   const selectedYear=options.years.find(y=>filters.from===y+"-01-01" && filters.to===y+"-12-31");
-  const breakdown = useMemo(()=>roundStats(matchHistory,filters.map),[matchHistory,filters.map]);
+  const breakdown = useMemo(()=>({...roundStats(matchHistory,filters.map),...scouting(matchHistory,filters.map)}),[matchHistory,filters.map]);
   const numeric=(key,label,render)=>({key,label,align:"right",render});
   const playerName={key:"nickname",label:ru?"Игрок":"Player"};
   const notes={
+    leaders:ru?"Рейтинг по раундам выбранного периода. За серию присуждается MVP, до двух следующих игроков с рейтингом от 1,10 получают EVP. Награды доступны для целых серий.":"Period rating from individual rounds. One MVP per series and up to two EVPs for runners-up with rating ≥ 1.10. Awards require all maps.",
+    splits:ru?"Top 5 — матчи против пяти лидеров по победам в сериях в этой выборке. Trade % — доля смертей, за которые ответил союзник.":"Top 5 uses opponents with most series wins in the selection. Trade % is the share of deaths traded by teammates.",
+    arms:ru?"Выстрелы, попадания и урон доступны с обновления стрельбы. В старых матчах учитываются только убийства.":"Shots, hits and damage are available for new matches. Older matches contribute kills only.",
     openings:ru?"Конверсия — доля выигранных раундов после первого фрага игрока.":"Conversion is the share of rounds won after the player took the opening kill.",
     utility:ru?"Урон от HE и огня. Высота — фраги с преимуществом более 64 игровых единиц по модели карты.":"Damage from HE and fire. High ground counts kills from over 64 simulated units above the victim.",
     positions:ru?"Фраги по позиции стрелка, смерти по позиции жертвы. В старых матчах зоны приблизительные.":"Kills use the shooter's position and deaths the victim's. Older matches use approximate zones.",
@@ -6864,6 +6898,9 @@ function StatsView({ filters, onFiltersChange, options, overview, stats, mobile 
     tournaments: tournamentsColumns,
     clutches: clutchesColumns,
     openings: openingsColumns,
+    leaders:[numeric("rank","#"),playerName,numeric("rounds","R"),numeric("rating","RTG"),numeric("adr","ADR"),numeric("kastPercent","KAST %"),numeric("mvp","MVP"),numeric("evp","EVP")],
+    splits:[playerName,{key:"section",label:ru?"Срез":"Group"},numeric("rounds","R"),numeric("rating","RTG"),numeric("kills","K"),numeric("deaths","D"),numeric("adr","ADR"),numeric("traded","Trade %")],
+    arms:[playerName,{key:"weapon",label:ru?"Оружие":"Gun"},numeric("kills","K"),numeric("hs","HS"),numeric("shots",ru?"Пули":"Shots",r=>r.shots||"—"),numeric("hits",ru?"Попадания":"Hits",r=>r.shots?r.hits:"—"),numeric("accuracy",ru?"Точность":"Accuracy"),numeric("damage","DMG",r=>r.shots?r.damage:"—")],
     utility:[playerName,numeric("rounds","R"),numeric("smokes",ru?"Дым":"Smokes"),numeric("fire",ru?"Огонь":"Fire"),numeric("flashes","Flash"),numeric("flashAssists","FA"),numeric("utilityDamage","UD"),numeric("traded",ru?"Размены":"Trades"),numeric("high",ru?"Высота":"High ground")],
     positions:[{key:"map",label:ru?"Карта":"Map"},{key:"zone",label:ru?"Позиция":"Position"},numeric("kills","K"),numeric("deaths","D"),numeric("firstDeaths",ru?"Первые смерти":"Opening deaths")],
     duels:[{key:"name",label:ru?"Команды":"Teams"},numeric("meetings",ru?"Встречи":"Meetings"),numeric("left",ru?"Серии":"Series",r=>r.left+" – "+r.right),numeric("leftMaps",ru?"Карты":"Maps",r=>r.leftMaps+" – "+r.rightMaps)],
@@ -6884,6 +6921,8 @@ function StatsView({ filters, onFiltersChange, options, overview, stats, mobile 
         <div className="mt-4">
           <ArchiveFilters filters={filters} onChange={setFilter} options={options} mobile={mobile} />
           <div className="mt-3 flex flex-wrap items-center gap-2 text-sm text-muted">
+            {[3,6,12].map(months=><button className="rounded-lg border border-border px-3 py-1 hover:text-accent" type="button" key={months}
+              onClick={()=>onFiltersChange(f=>({...f,...period(months)}))}>{months} {ru?"мес.":"mo"}</button>)}
             <span>{ru?"Рейтинг за год":"Yearly ranking"}</span>
             {["",...options.years].map(y=><button type="button" key={y} aria-pressed={y?selectedYear===y:!filters.from&&!filters.to}
               className="rounded-lg border border-border px-3 py-1 aria-pressed:border-accent aria-pressed:text-accent"
@@ -7015,20 +7054,20 @@ function StatsView({ filters, onFiltersChange, options, overview, stats, mobile 
       >
         {notes[tab] && <p className="mb-4 text-sm text-muted">{notes[tab]}</p>}
         {rowsByTab[tab]?.length===0 && <p className="my-4 text-center text-muted">{ru?"Нет данных по выбранным фильтрам":"No data for these filters"}</p>}
-        <StatsDataTable
+        {tab==="routes"?<MovementChart entries={matchHistory} mapFilter={filters.map} ru={ru}/>:<StatsDataTable
           columns={columnsByTab[tab]}
           rows={rowsByTab[tab]}
-          rowKey={tab === "players" ? "key" : tab === "maps" ? "mapName" : ["clutches","openings","utility","form"].includes(tab) ? "nickname" : ["positions","duels"].includes(tab)?"key":"name"}
+          rowKey={tab === "players" ? "key" : tab === "maps" ? "mapName" : ["clutches","openings","utility","form"].includes(tab) ? "nickname" : ["positions","duels","leaders","splits","arms"].includes(tab)?"key":"name"}
           onRowClick={tab === "players" && onSelectPlayer ? (row) => onSelectPlayer(row.key) : undefined}
           sortBy={tab === "players" ? sortBy : undefined}
           sortDir={tab === "players" ? sortDir : undefined}
           onSort={tab === "players" ? handleSort : undefined}
-        />
+        />}
       </Panel>
       {compareOpen && (
         <ComparePlayersModal players={stats.players} onClose={() => setCompareOpen(false)} />
       )}
-      <div className="flex justify-end">
+      <div className={tab==="routes"?"hidden":"flex justify-end"}>
         <button
           type="button"
           onClick={() => {

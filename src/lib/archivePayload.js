@@ -9,8 +9,8 @@ function slimEvent(event) {
 
 function slimRound(round) {
   if (!round || typeof round !== "object") return round;
-  const { logs, startLoadouts, loadouts, orders, bursts, possession, looks, ...rest } = round;
-  if (Array.isArray(rest.timeline)) rest.timeline = rest.timeline.map(slimEvent);
+  const { logs, startLoadouts, loadouts, orders, bursts, possession, looks, actions, ...rest } = round;
+  if (Array.isArray(rest.timeline)) rest.timeline = rest.timeline.filter(e=>!e?.gunHit).map(slimEvent);
   return rest;
 }
 

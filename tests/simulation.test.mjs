@@ -393,11 +393,21 @@ test("paired contacts, flash targets and trades agree on all maps", () => {
       firstTimes.add(kills[0].elapsed);
       const markers = buildRadarMarkers(kills, map);
       let previousTime = 0;
-      let flash;
+      const flashes = [];
+      const tracks = buildMovement(summary).tracks;
       for (const event of summary.timeline) {
         assert.ok(event.elapsed >= previousTime && event.elapsed <= summary.endedAt, map + "/" + i);
         previousTime = event.elapsed;
-        if (event.kind === "flash") flash = event;
+        if (event.kind === "flash") {
+          // A flash can expire without a kill, or another pair may shoot first.
+          const target = tracks.find(t=>t.id===event.victimId);
+          const actor = tracks.find(t=>t.id===event.actorId);
+          assert.notEqual(actor.side,target.side);
+          assert.ok(actor.death>=event.elapsed && target.death>=event.elapsed);
+          assert.equal(calloutAt(map,positionAt(target,event.elapsed)).name,event.zone);
+          assert.ok(event.blindUntil>event.elapsed);
+          flashes.push(event);
+        }
         if (event.kind !== "kill") continue;
         const index = kills.indexOf(event);
         const marker = markers[index];
@@ -409,11 +419,9 @@ test("paired contacts, flash targets and trades agree on all maps", () => {
           assert.ok(event.elapsed > summary.plantedAt);
           if (map === "Nuke") assert.equal(marker.level, event.site === "B" ? "lower" : "upper");
         }
-        if (flash) {
-          assert.ok([event.victimId, event.killerId].includes(flash.victimId));
-          assert.equal(flash.zone, flash.victimId === event.victimId ? event.zone : event.killerZone);
-          assert.equal(flash.site, event.site);
-          flash = null;
+        if (event.flashAssistId) {
+          assert.ok(flashes.some(f=>f.actorId===event.flashAssistId && f.victimId===event.victimId &&
+            f.elapsed<=event.elapsed && f.blindUntil>=event.elapsed));
         }
         if (event.traded) {
           const previous = kills[index - 1];

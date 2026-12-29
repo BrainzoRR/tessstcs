@@ -414,10 +414,13 @@ export function spawn(map, side, slot) {
 
 // Supercover grid traversal. Check BOTH cells on exact corner crossings,
 // including the first and last cell. Eye height is interpolated along the ray.
-export function clearLine(map, a, b) {
+export function clearLine(map, a, b, eye = 64, target = 64) {
   if (a.level !== b.level || ![a.x, a.y, b.x, b.y].every((n) => Number.isFinite(n) && n >= 0 && n < 1))
     return false;
-  if (a.x > b.x || (a.x === b.x && a.y > b.y)) [a, b] = [b, a];
+  if (a.x > b.x || (a.x === b.x && a.y > b.y)) {
+    [a, b] = [b, a];
+    [eye, target] = [target, eye];
+  }
   const { open, height, solid, bridge } = graphFor(map);
   const x = a.x * size,
     y = a.y * size,
@@ -425,8 +428,8 @@ export function clearLine(map, a, b) {
     dy = b.y * size - y;
   const sx = Math.sign(dx),
     sy = Math.sign(dy);
-  const z0 = elevation(map, a) + 64,
-    z1 = elevation(map, b) + 64;
+  const z0 = elevation(map, a) + eye,
+    z1 = elevation(map, b) + target;
   let col = Math.floor(x),
     row = Math.floor(y);
   const lastX = Math.floor(b.x * size),
