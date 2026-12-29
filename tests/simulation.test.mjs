@@ -323,44 +323,22 @@ test("plant-relative bomb deadlines, real defuse durations, and terminal outcome
   for (const branch of ["time", "kit", "no-kit", "explosion"]) assert.ok(seen.has(branch), `uncovered branch ${branch}`);
 });
 
-// Independently specified Mirage route/time expectations. A zone being on the
-// map is insufficient: it must belong to the victim side in this phase.
-const mirageRoutes = {
-  A: { entry: ["A ramp", "palace"], hold: ["ticket", "jungle"], support: ["connector", "top mid"], retake: ["ticket", "jungle", "connector"], postPlant: ["A ramp", "palace", "jungle"] },
-  B: { entry: ["apartments", "bench"], hold: ["market", "van"], support: ["catwalk", "window"], retake: ["market", "van", "catwalk"], postPlant: ["apartments", "bench", "van"] },
-  Mid: { entry: ["top mid"], hold: ["window", "connector", "catwalk"], support: ["top mid"] },
-};
-const mirageWindows = {
-  "a site": [32, 154], "b site": [24, 154],
-  apartments: [12, 42], bench: [40, 115], market: [46, 115], van: [45, 115],
-  "top mid": [12, 36], window: [14, 44], connector: [18, 70], catwalk: [18, 60],
-  "a ramp": [18, 55], palace: [24, 60], ticket: [42, 115], jungle: [38, 115],
-};
-function mirageVictimPool(site, phase, side) {
-  const target = mirageRoutes[site];
-  const mid = mirageRoutes.Mid;
-  if (phase === "lurk" && site === "Mid") return side === "CT"
-    ? ["window", "connector", "apartments", ...mid.hold] : [...mid.entry, ...mid.support];
-  if (site === "Mid") return side === "CT" ? [...mid.hold, ...mid.support] : [...mid.entry, ...mid.support.slice(0, 1)];
-  if (phase === "early") return side === "CT"
-    ? [site + " site"] : [target.entry[0]];
-  if (phase === "utility") return side === "CT"
-    ? [...target.hold.slice(0, 1), ...target.support] : [...target.entry, ...mid.entry.slice(0, 1)];
-  if (phase === "retake") return [site + " site", ...(side === "CT" ? target.retake : target.postPlant)];
-  assert.equal(phase, "site");
-  return [site + " site", ...(side === "CT" ? [...target.hold, ...target.support] : [...target.entry, ...target.support.slice(0, 1)])];
-}
-
-test("kill routes use the victim-side intersection and never bypass time windows", () => {
+// A location now comes from the actual ray endpoints, not a time window
+// that assigned the same set of victim labels to every possible path.
+import {calloutAt} from "../src/lib/contacts.js";
+test("kill callouts follow both sides of the actual route, including late flanks", () => {
   const inputs = roundInputs();
   let checked = 0;
   for (let index = 0; index < 80; index += 1) {
     const { summary } = runRound(`routes-${index}`, inputs);
+    const {tracks}=buildMovement(summary);
     for (const event of summary.timeline.filter((entry) => entry.kind === "kill")) {
-      assert.ok(mirageVictimPool(event.site, event.phase, event.victimSide).includes(event.zone), `${event.victimSide}/${event.phase}/${event.zone}`);
-      const [min, max] = mirageWindows[event.zone.toLowerCase()];
-      assert.ok(event.elapsed >= min && event.elapsed <= max, `${event.zone}@${event.elapsed}`);
-      checked += 1;
+      for(const [id,zone,site] of [[event.victimId,event.zone,event.victimSite],[event.killerId,event.killerZone,event.killerSite]]) {
+        const pos=positionAt(tracks.find(t=>t.id===id),event.elapsed);
+        assert.deepEqual(calloutAt(summary.mapName,pos),{name:zone,site});
+        assert.ok(clearLine(summary.mapName,event.victimPositionSeed,event.killerPositionSeed));
+      }
+      checked++;
     }
   }
   assert.ok(checked > 100);

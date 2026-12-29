@@ -81,7 +81,15 @@ function median(values) {
 }
 let invalid = 0,
   travel = 0;
-const contacts = { nearbySamples: 0, noExchange: 0, overlapping: 0, kills: 0, obscured: 0, smokes: 0, fire: 0 };
+const contacts = {
+  nearbySamples: 0,
+  noExchange: 0,
+  overlapping: 0,
+  kills: 0,
+  obscured: 0,
+  smokes: 0,
+  fire: 0,
+};
 for (let i = 0; i < rounds; i++) {
   const { summary: s } = simulate(i);
   const speed = mapLayout(s.mapName).speed;
@@ -90,14 +98,28 @@ for (let i = 0; i < rounds; i++) {
     first: [],
     plants: [],
     kills: 0,
+    ctWins: 0,
+    defused: 0,
+    openedCT: 0,
+    distances: [],
+    trades: 0,
+    rotations: 0,
+    time: 0,
     early: [],
     late: [],
     gapT: [],
     gapCT: [],
   });
   r.n++;
+  r.ctWins += Number(s.winnerSide === "CT");
+  r.time += Number(s.reason === "time");
+  r.rotations += Object.values(s.orders).filter((legs) =>
+    legs.some((l) => l.stage.startsWith("rotate-")),
+  ).length;
   const kills = s.timeline.filter((e) => e.kind === "kill");
   r.kills += kills.length;
+  r.defused += Number(s.reason === "defuse");
+  r.openedCT += Number(kills[0]?.victimSide === "T");
   if (kills.length) r.first.push(kills[0].elapsed);
   if (s.plantedAt) r.plants.push(s.plantedAt);
   if (s.timeline.some((e, i, list) => i && e.elapsed < list[i - 1].elapsed)) invalid++;
@@ -110,6 +132,8 @@ for (let i = 0; i < rounds; i++) {
     const a = tracks.find((t) => t.id === kill.killerId),
       b = tracks.find((t) => t.id === kill.victimId);
     contacts.kills++;
+    r.distances.push((distance(kill.killerPositionSeed, kill.victimPositionSeed) * 250) / speed);
+    r.trades += Number(kill.traded);
     if (!canSee(s.mapName, positionAt(a, kill.elapsed), positionAt(b, kill.elapsed), clouds(kill.elapsed)))
       contacts.obscured++;
   }
@@ -151,6 +175,14 @@ console.table(
   Object.entries(results).map(([map, r]) => ({
     map,
     n: r.n,
+    winCT: Math.round((100 * r.ctWins) / r.n),
+    timeout: r.time,
+    openCT: Math.round((100 * r.openedCT) / r.n),
+    defuse: Math.round((100 * r.defused) / r.plants.length),
+    units: median(r.distances),
+    p90: Math.round(r.distances[Math.floor(r.distances.length * 0.9)]),
+    trades: +(r.trades / r.n).toFixed(2),
+    rotate: +(r.rotations / r.n).toFixed(2),
     first: median(r.first),
     plant: median(r.plants),
     pct: +((100 * r.plants.length) / r.n).toFixed(1),

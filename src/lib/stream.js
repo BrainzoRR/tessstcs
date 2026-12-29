@@ -20,12 +20,12 @@ export function streamState(summary, events, playing) {
 
 // Wall clock is independent of match time. Reserve part of the budget for
 // contacts so two quick trades are still readable at the fastest setting.
-export function streamPlan(round, minutes, mapEnd) {
+export function streamPlan(round, minutes, mapEnd, intro = 0) {
   const budget = (minutes * 60000) / 22;
   const replayMs = Math.min(5600, budget * 0.18);
   const after = Math.min(3800, budget * 0.13);
   const live = budget - after - replayMs;
-  const points = [{ ms: 0, at: 0 }];
+  const points = [{ ms: intro, at: 0 }];
   // Budget wall time for the exchange itself, not just its kill feed.
   // Split at burst boundaries so a half-second contact survives fast playback.
   const bursts = (round.bursts ?? []).filter((b) => b.until > b.from);
@@ -45,7 +45,7 @@ export function streamPlan(round, minutes, mapEnd) {
   function offset(at, i) {
     let part = 0.025 + (base * at) / round.endedAt + (0.065 * i) / round.timeline.length;
     for (const w of windows) part += w.weight * Math.min(1, Math.max(0, (at - w.from) / (w.until - w.from)));
-    return live * part;
+    return intro + live * part;
   }
   const frames = round.timeline.map((e, i) => {
     const ms = offset(e.elapsed, i + 1);
@@ -63,16 +63,18 @@ export function streamPlan(round, minutes, mapEnd) {
   return {
     points,
     frames,
-    live,
-    replayStart: live + after,
-    replayEnd: budget,
+    live: intro + live,
+    intro,
+    replayStart: intro + live + after,
+    replayEnd: intro + budget,
     finish,
     decisive,
-    duration: budget + (mapEnd ? 9000 : 0),
+    duration: intro + budget + (mapEnd ? 9000 : 0),
   };
 }
 
 export function streamTime(plan, ms) {
+  if (ms < plan.intro) return 0;
   if (ms >= plan.replayStart && ms < plan.replayEnd && plan.decisive) {
     return Math.max(0, plan.finish - (7 * (plan.replayEnd - ms)) / (plan.replayEnd - plan.replayStart));
   }
@@ -82,4 +84,53 @@ export function streamTime(plan, ms) {
   const a = plan.points[i - 1],
     b = plan.points[i];
   return a.at + ((b.at - a.at) * (ms - a.ms)) / (b.ms - a.ms);
+}
+
+// Labels may move when players stack. The small anchor, tracer, facing ray
+// and death marker always use the unmodified physical point.
+export function spreadNumbers(points, radius, width, height) {
+  const dots = points.map((p) => ({ ...p, dx: p.x, dy: p.y }));
+  const spacing = radius * 2.15;
+  for (let pass = 0; pass < 9; pass++) {
+    let moved = false;
+    for (let i = 0; i < dots.length; i++) {
+      const a = dots[i];
+      for (const b of dots.slice(i + 1)) {
+        const x = b.dx - a.dx,
+          y = b.dy - a.dy,
+          d = Math.hypot(x, y);
+        if (d >= spacing) continue;
+        const yaw = d > 0.0001 ? Math.atan2(y, x) : i * 2.4;
+        const amount = (spacing - d) / 2;
+        a.dx -= Math.cos(yaw) * amount;
+        a.dy -= Math.sin(yaw) * amount;
+        b.dx += Math.cos(yaw) * amount;
+        b.dy += Math.sin(yaw) * amount;
+        moved = true;
+      }
+    }
+    for (const a of dots) {
+      a.dx = Math.min(width - radius, Math.max(radius, a.dx));
+      a.dy = Math.min(height - radius, Math.max(radius, a.dy));
+    }
+    if (!moved) break;
+  }
+  return dots;
+}
+
+// Zoom the whole map layer, including the bitmap, deaths, C4 and traces.
+// During a replay keep both endpoints on screen with a fixed, stable camera.
+export function duelCamera(frag, view) {
+  const a = frag?.killerPositionSeed,
+    b = frag?.victimPositionSeed;
+  if (![a?.x, b?.x, a?.y, b?.y].every(Number.isFinite) || a.level !== b.level) return null;
+  const u = (p) => (p.x - view.left) / view.width;
+  const v = (p) => (p.y - view.top) / view.height;
+  const zoom = Math.min(1.95, 0.68 / Math.max(0.01, Math.abs(u(a) - u(b)), Math.abs(v(a) - v(b))));
+  if (zoom <= 1) return null;
+  const center = (n) => Math.max(0, Math.min(1, (n * zoom - 0.5) / (zoom - 1)));
+  return {
+    transform: "scale(" + zoom + ")",
+    transformOrigin: center((u(a) + u(b)) / 2) * 100 + "% " + center((v(a) + v(b)) / 2) * 100 + "%",
+  };
 }

@@ -188,3 +188,34 @@
 .cast-inset { z-index:5; }
 .cast-bomb { z-index:5; pointer-events:none; }
 @media (max-width: 1130px) { .cast-utility>span>span { display:none; } }
+.cast-output { color:#bcd3ec; border:1px solid #35495e; border-radius:5px; font-weight:700; }
+.cast-output[aria-pressed=true] { border-color:#49796b; color:#88ebc5; background:#0b292a; }
+.cast-medal { font-size:clamp(22px,3vw,54px); letter-spacing:.14em; color:var(--tone); animation:cast-next .42s ease-out; }
+.cast-tools { flex-wrap:wrap; row-gap:4px; }
+.cast .cast-meta { gap:.6em; }
+.cast-radar .cast-floor { overflow:hidden; }
+@media(prefers-reduced-motion:reduce) {
+  .cast-radar * { animation:none!important; transition:none!important; }
+}
+.cast [data-side="CT"] { --tone:var(--ct-tone); --wash:color-mix(in srgb,var(--tone) 21%,#07111d); }
+.cast [data-side="T"] { --tone:var(--t-tone); --wash:color-mix(in srgb,var(--tone) 21%,#07111d); }
+.cast-intro {
+  position:absolute; inset:0; z-index:12; pointer-events:none; display:grid;
+  place-content:center; text-align:center; gap:2.5vh;
+  background:radial-gradient(ellipse at 50% 15%,#20384c,#08111c 72%);
+}
+.cast:not([data-clean=true]) .cast-intro { top:7vh; }
+.cast-intro>small { font-size:1.75vh; letter-spacing:.28em; }
+.cast-intro>strong { font-size:7.2vh; line-height:1; letter-spacing:-.03em; text-transform:uppercase; }
+.cast-lineups { display:grid; grid-template-columns:1fr 1fr; gap:3vw; width:78vw; }
+.cast-lineups h3,.cast-lineups section>div { display:flex; text-align:left; align-items:center; padding:1.45vh 1.5vw; gap:1em; }
+.cast-lineups h3 { background:var(--wash); color:var(--tone); border-top:3px solid; justify-content:space-between; font-size:3.6vh; font-weight:800; }
+.cast-lineups section>div { background:#101f2e; margin-top:.4vh; font-size:2.3vh; font-weight:700; animation:cast-next .38s both; }
+.cast-lineups b { color:var(--tone); min-width:1em; }
+.cast-lineups small { margin-left:auto; }
+.cast-picks { display:flex; gap:.6vw; justify-content:center; margin-top:1vh; }
+.cast-picks div { min-width:10vw; padding:1.2vh .6vw; background:#172838; display:grid; gap:.5vh; animation:cast-next .4s both; }
+.cast-picks [data-current=true] { box-shadow:inset 0 -3px #8df9cf; color:#8df9cf; }
+.cast-picks [data-ban=true] b { text-decoration:line-through; color:#85919f; }
+.cast-pause strong,.cast-star { color:var(--tone,#ffcf78); }
+.cast-pause b { font-size:4vh; }

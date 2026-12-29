@@ -167,6 +167,8 @@ export function buildArchiveOptions(entries) {
     tournaments: sortStrings(tournaments),
     stages: sortStrings(stages),
     maps: sortStrings(maps),
+    years: sortStrings(new Set(normalizedEntries.map((e) => String(e.matchDate).slice(0, 4))
+      .filter((y) => /^\d{4}$/.test(y)))).reverse(),
     eventTypes: ["Online", "LAN"],
   };
 }
