@@ -1,3 +1,4 @@
+import {activeSmoke} from "../src/lib/lineups.js";
 import { buildRadarMarkers } from "../src/lib/radar.js";
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -237,8 +238,8 @@ test("flash assists belong only to the killing side and grenade capacity is four
     const flashThrows = {};
     let latestFlash = null;
     for (const event of timeline) {
-      if (event.kind === "flash") {
-        latestFlash = event;
+      if (event.kind === "flash" && !event.friendly) latestFlash = event;
+      if (event.grenade==="flash") {
         flashThrows[event.actorId] = (flashThrows[event.actorId] ?? 0) + 1;
       }
       if (event.kind !== "kill") continue;
@@ -248,7 +249,7 @@ test("flash assists belong only to the killing side and grenade capacity is four
         credited += 1;
       }
       if (latestFlash?.victimId === event.killerId) {
-        assert.equal(event.flashAssistId ?? null, null, "losing flasher received kill credit");
+        assert.notEqual(event.flashAssistId, latestFlash.actorId, "losing flasher received kill credit");
         losingFlash += 1;
       }
       latestFlash = null;
@@ -334,9 +335,12 @@ test("kill callouts follow both sides of the actual route, including late flanks
     const {tracks}=buildMovement(summary);
     for (const event of summary.timeline.filter((entry) => entry.kind === "kill")) {
       for(const [id,zone,site] of [[event.victimId,event.zone,event.victimSite],[event.killerId,event.killerZone,event.killerSite]]) {
-        const pos=positionAt(tracks.find(t=>t.id===id),event.elapsed);
+        const pos=positionAt(tracks.find(t=>t.id===id),id===event.killerId&&event.grenadeKill?event.thrownAt:event.elapsed);
         assert.deepEqual(calloutAt(summary.mapName,pos),{name:zone,site});
-        assert.ok(clearLine(summary.mapName,event.victimPositionSeed,event.killerPositionSeed));
+        if(event.grenadeKill){
+          const blast=summary.timeline.find(e=>e.actorId===event.killerId&&e.grenade===event.grenadeKill&&e.thrownAt===event.thrownAt);
+          assert.ok(blast && clearLine(summary.mapName,event.victimPositionSeed,blast.pos));
+        }else assert.ok(clearLine(summary.mapName,event.victimPositionSeed,event.killerPositionSeed));
       }
       checked++;
     }
@@ -393,11 +397,21 @@ test("paired contacts, flash targets and trades agree on all maps", () => {
       firstTimes.add(kills[0].elapsed);
       const markers = buildRadarMarkers(kills, map);
       let previousTime = 0;
-      let flash;
+      const flashes = [];
+      const tracks = buildMovement(summary).tracks;
       for (const event of summary.timeline) {
         assert.ok(event.elapsed >= previousTime && event.elapsed <= summary.endedAt, map + "/" + i);
         previousTime = event.elapsed;
-        if (event.kind === "flash") flash = event;
+        if (event.kind === "flash") {
+          // A flash can expire without a kill, or another pair may shoot first.
+          const target = tracks.find(t=>t.id===event.victimId);
+          const actor = tracks.find(t=>t.id===event.actorId);
+          assert.equal(actor.side===target.side,event.friendly);
+          assert.ok(actor.death>=event.thrownAt && target.death>=event.elapsed);
+          assert.equal(calloutAt(map,positionAt(target,event.elapsed)).name,event.zone);
+          assert.ok(event.blindUntil>event.elapsed);
+          flashes.push(event);
+        }
         if (event.kind !== "kill") continue;
         const index = kills.indexOf(event);
         const marker = markers[index];
@@ -409,11 +423,9 @@ test("paired contacts, flash targets and trades agree on all maps", () => {
           assert.ok(event.elapsed > summary.plantedAt);
           if (map === "Nuke") assert.equal(marker.level, event.site === "B" ? "lower" : "upper");
         }
-        if (flash) {
-          assert.ok([event.victimId, event.killerId].includes(flash.victimId));
-          assert.equal(flash.zone, flash.victimId === event.victimId ? event.zone : event.killerZone);
-          assert.equal(flash.site, event.site);
-          flash = null;
+        if (event.flashAssistId) {
+          assert.ok(flashes.some(f=>f.actorId===event.flashAssistId && f.victimId===event.victimId &&
+            f.elapsed<=event.elapsed && f.blindUntil>=event.elapsed));
         }
         if (event.traded) {
           const previous = kills[index - 1];
@@ -473,7 +485,7 @@ test("ten deterministic tracks obey speed and meet both ends of each duel and bo
     }
     for (const e of s.timeline) {
       if (e.kind==="kill") {
-        check(e.killerId,e.elapsed,location(map,e.killerZone,e.site,e.killerPositionSeed));
+        check(e.killerId,e.grenadeKill?e.thrownAt:e.elapsed,location(map,e.killerZone,e.site,e.killerPositionSeed));
         check(e.victimId,e.elapsed,location(map,e.zone,e.site,e.victimPositionSeed));
         assert.equal(tracks.find(t=>t.id===e.victimId).death,e.elapsed);
       }
@@ -570,17 +582,22 @@ test("close visible opponents stop for combat and every frag has an unobstructed
     const areas=s.timeline.filter(e=>e.pos && e.until);
     for (const burst of s.bursts) assert.ok(Number.isFinite(burst.edge), "duel readiness must survive JSON save and restore");
     for (const e of areas) {
-      assert.ok(e.until>e.elapsed && e.radius>0);
+      assert.ok(e.until>=e.elapsed && e.radius>0 && e.thrownAt<e.elapsed);
       const actor=tracks.find(t=>t.id===e.actorId);
-      assert.ok(actor.death>=e.elapsed);
+      assert.ok(actor.death>=e.thrownAt);
+      assert.ok(distance(positionAt(actor,e.thrownAt),e.origin)<1e-5);
       if (e.kind==="smoke") smokes++;
-      else flames++;
+      else if(["incendiary","molotov"].includes(e.grenade))flames++;
     }
-    const clouds=at=>areas.filter(e=>e.kind==="smoke" && e.elapsed<=at && at<e.until);
+    const clouds=at=>areas.filter(e=>activeSmoke(e,at));
     for (const kill of s.timeline.filter(e=>e.kind==="kill")) {
       const shooter=tracks.find(t=>t.id===kill.killerId);
       const victim=tracks.find(t=>t.id===kill.victimId);
       const a=positionAt(shooter,kill.elapsed), b=positionAt(victim,kill.elapsed);
+      if(kill.grenadeKill){
+        assert.ok(areas.some(e=>e.actorId===kill.killerId&&e.grenade===kill.grenadeKill&&e.elapsed<=kill.elapsed&&kill.elapsed<=e.until&&distance(e.pos,b)<=e.radius&&canSee(map,e.pos,b,[])));
+        continue;
+      }
       assert.ok(canSee(map,a,b,clouds(kill.elapsed)));
       const burst=s.bursts.find(f=>f.until===kill.elapsed && [f.ct,f.t].includes(shooter.id)
         && [f.ct,f.t].includes(victim.id));

@@ -258,7 +258,7 @@ export function filterArchiveEntries(entries, filters, options = {}) {
   });
 }
 
-function derivePlayerMetrics(stats) {
+export function derivePlayerMetrics(stats) {
   const roundsPlayed = Math.max(1, stats.roundsPlayed);
   const kills = stats.kills;
   const deaths = stats.deaths;

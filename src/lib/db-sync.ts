@@ -115,3 +115,21 @@ export function rowToEntry(row: {
     data,
   };
 }
+
+// A recorded series can be replayed and excluded from statistics. Its result
+// cannot be replaced by a second POST with the same pre-match identifier.
+type Row = ReturnType<typeof entryToRow>;
+type Store = {
+  upsert(args:{where:{id:string},create:Row,update:Partial<Row>}):PromiseLike<Row>;
+  update(args:{where:{id:string},data:{includedInStats:boolean}}):PromiseLike<Row>;
+};
+export async function saveRecord(store:Store,row:Row) {
+  const locked=row.id.startsWith("series4_");
+  const saved=await store.upsert({where:{id:row.id},create:row,update:locked?{}:row});
+  if (!locked) return saved;
+  if (saved.dataJson !== row.dataJson) return null;
+  if (row.includedInStats!==saved.includedInStats) {
+    return await store.update({where:{id:row.id},data:{includedInStats:row.includedInStats}});
+  }
+  return saved;
+}

@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { db, archiveDisabled } from "@/lib/db";
-import { rowToEntry, entryToRow } from "@/lib/db-sync";
+import { rowToEntry, entryToRow, saveRecord } from "@/lib/db-sync";
 import { isValidHistoryId, validateHistoryEntry } from "@/lib/historyValidation.js";
 
 export const dynamic = "force-dynamic";
@@ -69,11 +69,8 @@ export async function POST(req: NextRequest) {
     if (dataJsonSize > 4_000_000) {
       console.error(`[api/matches POST] dataJson too large (${dataJsonSize} bytes) — would exceed Vercel 4.5MB limit`);
     }
-    const saved = await db.matchRecord.upsert({
-      where: { id: row.id },
-      create: row,
-      update: row,
-    });
+    const saved = await saveRecord(db.matchRecord, row);
+    if (!saved) return NextResponse.json({error:"Series already recorded with different data"},{status:409});
     return NextResponse.json({ ok: true, id: saved.id, size: dataJsonSize });
   } catch (err) {
     console.error("[api/matches POST]", err);

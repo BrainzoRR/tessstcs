@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { db, archiveDisabled } from "@/lib/db";
-import { entryToRow, rowToEntry } from "@/lib/db-sync";
+import { entryToRow, rowToEntry, saveRecord } from "@/lib/db-sync";
 import { validateImport } from "@/lib/historyValidation.js";
 
 export const dynamic = "force-dynamic";
@@ -27,11 +27,8 @@ export async function POST(req: NextRequest) {
   try {
     const rows = validation.entries!.map(entryToRow);
     for (const row of rows) {
-      await db.matchRecord.upsert({
-        where: { id: row.id },
-        create: row,
-        update: row,
-      });
+      const saved = await saveRecord(db.matchRecord, row);
+    if (!saved) return NextResponse.json({error:"Series already recorded with different data"},{status:409});
     }
     const finalRows = await db.matchRecord.findMany({
       orderBy: { finishedAt: "desc" },

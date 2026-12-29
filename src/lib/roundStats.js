@@ -108,6 +108,7 @@ export function roundStats(entries, selected = "all") {
             elevation(map.mapName, e.killerPositionSeed) - elevation(map.mapName, e.victimPositionSeed) > 64
           )
             name.high++;
+          if(e.grenadeKill){ const thrower=player(ids.get(e.killerId)); if(thrower)thrower.utilityDamage+=e.damage||0; }
           if (e.flashAssistId) {
             const support = player(ids.get(e.flashAssistId));
             if (support) support.flashAssists++;
@@ -134,9 +135,9 @@ export function roundStats(entries, selected = "all") {
           const actor = player(ids.get(e.actorId));
           if (!actor) continue;
           if (e.kind === "smoke") actor.smokes++;
-          if (e.kind === "flash") actor.flashes++;
+          if (e.grenade==="flash" || (e.kind==="flash" && e.thrownAt==null)) actor.flashes++;
           if (e.kind === "utility" && ["molotov", "incendiary"].includes(e.grenade)) actor.fire++;
-          if (e.grenade === "he" || e.fireDamage || (e.kind === "damage" && e.label?.includes(" burns ")))
+          if (e.utilityHit || e.grenade === "he" || e.fireDamage || (e.kind === "damage" && e.label?.includes(" burns ")))
             actor.utilityDamage += e.damage || 0;
           if (e.clutchAttempt) attempts.add(actor);
         }
