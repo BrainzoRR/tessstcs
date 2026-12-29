@@ -1,0 +1,34 @@
+import { createMatchFromSetup, startMatch, stepMatch, simulateEntireMatch } from "../lib/simulation.js";
+import { ENGINE } from "../lib/preparation.js";
+import { fingerprint, labRow, measure } from "../lib/review.js";
+self.onmessage = ({ data }) => {
+  try {
+    if (data.results) {
+      const { teamA, teamB, settings, version } = data.results.record;
+      if (version !== ENGINE) throw Error("version");
+      const result = simulateEntireMatch(startMatch(createMatchFromSetup(teamA, teamB, settings))).results;
+      if (fingerprint(result) !== fingerprint(data.results)) throw Error("mismatch");
+      self.postMessage({ maps: result.maps.map(({ mapName, rounds }) => ({ mapName, rounds })) });
+      return;
+    }
+    const { teamA, teamB, map, n } = data;
+    const row = labRow();
+    for (let id = 0; row.n < n; id++) {
+      let m = startMatch(
+        createMatchFromSetup(teamA, teamB, { singleMap: map, format: "BO1", seed: "lab4-" + map + "-" + id }),
+      );
+      while (m.status === "live" && row.n < n) {
+        m = stepMatch(m);
+        measure(row, m.maps[0].rounds.at(-1));
+        if (m.status !== "live") {
+          const score = Object.values(m.maps[0].score).sort((a, b) => b - a);
+          row.scores[score.join("–")] = (row.scores[score.join("–")] ?? 0) + 1;
+          if (score[0] > 13) row.ot++;
+        }
+        if (row.n % 10 === 0 || row.n === n) self.postMessage({ row });
+      }
+    }
+  } catch (e) {
+    self.postMessage({ error: e.message });
+  }
+};

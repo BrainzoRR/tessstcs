@@ -278,7 +278,7 @@ export function buildRadarMarkers(events = [], mapName, options = {}) {
       : separateRadarMarker(position, markers, seed, mapName);
     markers.push({
       id: `radar:${seed}`,
-      eventId: event.id ?? event.eventId ?? event.deathId ?? null,
+      grenadeKill: event.grenadeKill ?? null, eventId: event.id ?? event.eventId ?? event.deathId ?? null,
       roundNumber: event.roundNumber ?? event.round ?? event.roundId ?? options.roundNumber ?? null,
       x: position.x, y: position.y, origin, under:position.under,lift:position.lift, spatial:!!position.spatial && !!shooter?.spatial,
       displayX: display.displayX, displayY: display.displayY, displayOverlaps: display.displayOverlaps,

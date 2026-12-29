@@ -239,3 +239,25 @@
 @media(prefers-reduced-motion:reduce) { .cast-player,.cast-player .cast-number { animation:none!important; } }
 .cast-tactics { display:flex; justify-content:space-between; gap:1em; background:#0f1b28; font-size:min(1.63vh,1vw); padding:.75vh 1vw; color:var(--tone); }
 .cast-tactics span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.cast-utility [data-kind=FLASH]{color:#87f5ff;background:#09253af5;box-shadow:0 0 15px #8cf5ff44}
+.cast-utility [data-kind=HE]{color:#ff9482;background:#3a0d08f5}
+.cast-duo{display:flex;width:78vw;justify-content:space-between;font-size:1.75vh;font-weight:700}
+.cast-duo span{color:var(--tone)}
+.cast-tables>div>div{animation:cast-next .5s ease both}
+.cast-tables>div>div:nth-child(n+3){animation-delay:.22s}
+.cast-tables>div>div:nth-child(n+5){animation-delay:.44s}
+.review{display:grid;grid-template-columns:minmax(0,1fr);gap:14px;padding:clamp(12px,2vw,24px);background:#101b29;border:1px solid #293d51;border-radius:16px;color:#e4edf6;font-size:14px;font-variant-numeric:tabular-nums}
+.review header{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.review header>b:first-child{margin-right:auto;font-size:18px;color:white}
+.review article{display:grid;align-content:center;gap:10px;border:1px solid #2a4057;border-radius:12px;padding:18px;background:#0b1521}
+.review small,.review p{color:#acbdcf;line-height:1.55;overflow-wrap:anywhere}
+.review b,.review a{color:#7edcff}
+.review table{width:100%;text-align:right}
+.review th,.review td{padding:10px 12px;border-bottom:1px solid #253548;white-space:nowrap}
+.review th{font-weight:500;color:#90b0ca}
+.review tr>:first-child{text-align:left}
+.review select,.review button{border:1px solid #37526a;background:#13283b;color:#d9eafb;padding:8px 11px;border-radius:9px;cursor:pointer}
+.review button:hover,.review button[aria-pressed=true]{background:#133849;border-color:#78d5ed;color:#bdfaff}
+.review input{width:100%;accent-color:#7edcff}
+.review button:disabled{opacity:.6;cursor:default}
+.review summary{cursor:pointer}

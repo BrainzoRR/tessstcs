@@ -136,9 +136,11 @@ export function hold(b) {
 
 export function advance(map, b, at, fire, enemies) {
   if (!b.path || b.offset >= b.path.length) return;
+  const pace = b.pace * (at < b.taggedUntil ? .45 : 1);
+  if (b.leg && b.leg.pace !== pace) hold(b);
   const next = Math.min(
     b.path.length,
-    b.leg ? b.leg.offset + (at + step - b.leg.from) * b.pace : b.offset + step * b.pace,
+    b.leg ? b.leg.offset + (at + step - b.leg.from) * pace : b.offset + step * pace,
   );
   const pos = walk(b.path, next);
   // Do not let opponents pass through one another inside a smoke.
@@ -174,7 +176,7 @@ export function advance(map, b, at, fire, enemies) {
       start: b.path.nodes[0],
       end: b.path.nodes.at(-1),
       offset: b.offset,
-      pace: b.pace,
+      pace,
     };
     b.moves.push(b.leg);
   }

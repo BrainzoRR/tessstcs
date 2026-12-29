@@ -1,8 +1,8 @@
 import { canSee } from "./movement.js";
 import { distance } from "./navigation.js";
-export function spottedBy(map, view, rows, clouds, time) {
+export function spottedBy(map, view, rows, clouds, time, blind) {
   if (!view) return rows;
-  const own = rows.filter(({ t }) => t.team === view);
+  const own = rows.filter(({ t }) => t.team === view && !blind?.has(t.id));
   return rows.filter(
     ({ t, p }) =>
       t.team === view ||

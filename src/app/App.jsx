@@ -1,4 +1,7 @@
 "use client";
+import {activeSmoke} from "../lib/lineups.js";
+import {prepareSeries} from "../lib/preparation.js";
+import {Lab, ContextStats, Preparation, Review, HalfReport, MapMoment} from "./Review";
 import {TacticalDesk, PlayerStyle, FlowLine, MovementChart} from "./MatchDesk";
 import {scouting,period} from "../lib/scouting.js";
 import {effect,weaponFrame,priorClutches} from "../lib/broadcast.js";
@@ -532,14 +535,10 @@ function appReducer(state, action) {
       const finishedMatch = action.payload;
       const results = normalizeResultsDataShape(finishedMatch.results ?? buildResultsData(finishedMatch));
       const historyEntry = normalizeHistoryEntry(buildHistoryEntry(results));
-      // Override the match id with a globally-unique value. The original
-      // simulation.js `uid()` uses a simple in-memory counter that resets to 0
-      // on every page load, so match #1 always becomes `match_1` and the next
-      // simulated match overwrites the previous one in the DB (upsert by id).
-      const uniqueId = `match_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
-      historyEntry.id = uniqueId;
-      if (historyEntry.data) {
-        historyEntry.data.id = uniqueId;
+      if(!historyEntry.id?.startsWith("series4_")){
+        const id="match_"+crypto.randomUUID();
+        historyEntry.id=id;
+        historyEntry.data.id=id;
       }
       return {
         ...state,
@@ -839,7 +838,7 @@ function App() {
       currentEvent.bombExploded?"blast":
       currentEvent.gunHit?"shot":
       currentEvent.kind==="smoke"?"smoke":
-      currentEvent.kind==="flash"?"flash":
+      currentEvent.grenade==="flash"?"flash":
       currentEvent.grenade==="he"?"grenade":
       currentEvent.grenade==="molotov"||currentEvent.grenade==="incendiary"?"fire":
       currentEvent.kind === "kill"
@@ -1068,7 +1067,7 @@ function App() {
       const liveRoundDuration =
         scaledPreset.preRollMs + playbackFrames.length * frameDelay + scaledPreset.postRollMs;
       const completed = nextMatch.maps[currentMatch.currentMapIndex].finished ? nextMatch : null;
-      const intro=currentMatch.streamIntro===false ? 0 : playbackSummary.roundNumber===1 ? 5400 : playbackSummary.timeoutCalled ? 2400 : 0;
+      const intro=currentMatch.streamIntro===false ? 0 : playbackSummary.roundNumber===1 ? 5400 : playbackSummary.roundNumber===13 ? 4500 : playbackSummary.timeoutCalled ? 2400 : 0;
       const plan = liveLayoutMode==="stream" ? streamPlan(playbackSummary, currentMatch.streamMinutes ?? 10, Boolean(completed),intro) : null;
       const commitDelay = plan?.duration ?? Math.max(speed, liveRoundDuration);
 
@@ -1203,7 +1202,9 @@ function App() {
       setLiveLayoutMode("stream");
       setLivePresentationMode("live");
     }
-    const match = createMatchFromSetup(teamA, teamB, stream ? { ...matchSetup, speed: "live" } : matchSetup);
+    const reports=prepareSeries(teamA,teamB,state.matchHistory,matchSetup.matchDate||undefined);
+    const match=createMatchFromSetup(teamA,teamB,{...matchSetup,speed:stream?"live":matchSetup.speed,reports,seed:crypto.randomUUID()});
+    match.id="series4_"+match.rng.seed;
     dispatch({ type: "START_VETO", payload: match });
     pushToast("Veto started.");
   };
@@ -2934,6 +2935,7 @@ function MatchSetupView({ teams, setup, mobile = false, onSetupChange, onStartVe
           </label>
         </div>
       </Panel>
+      <Preparation a={teamA} b={teamB} entries={matchHistory} setup={setup} ru={ru}/>
       <div className={classNames("grid gap-6", mobile ? "grid-cols-1" : "grid-cols-[1fr_360px]")}>
         <Panel title={t("series_rules")} subtitle={ru ? "MR12, экономика и овертаймы. Формат определяет число карт для победы." : "MR12, economy and overtime. The format determines the maps needed to win."}>
           <div className={classNames("grid gap-4", mobile ? "grid-cols-1" : "grid-cols-3")}>
@@ -4372,7 +4374,7 @@ function StreamFeed({
   const replay = plan?.decisive && ms>=plan.replayStart && ms<plan.replayEnd;
   const palette=palettes[match.streamPalette]??palettes.classic;
   const graph=useMemo(()=>buildExpectancySeries(latestRound,activeMap.mapName),[latestRound,activeMap.mapName]);
-  const focus=plan && !vision && latestRound.bursts?.find(b=>elapsed>=b.from && elapsed<=b.until+.7);
+  const focus=plan && !vision && latestRound.bursts?.find(b=>elapsed>=b.from-.65 && elapsed<=b.until+.7);
   const motion = movement && { movement, round:latestRound, palette, plan, vision, started:playback.started,
     focus: !zoom||vision?null:replay?plan.decisive:focus?{killerPositionSeed:focus.a,victimPositionSeed:focus.b}:null,
     live:!replay };
@@ -4380,7 +4382,7 @@ function StreamFeed({
   const replayEvents = replay ? latestRound.timeline.filter(e=>e.elapsed<=elapsed) : null;
   const inCombat=plan && latestRound.bursts?.find(b=>elapsed>=b.from && elapsed<=b.until);
   const activeAreas = plan && (replay || !intermission) ?
-    (replayEvents ?? visibleEvents).filter(e=>e.pos && e.until>elapsed && e.elapsed<=elapsed) : [];
+    (replayEvents ?? visibleEvents).filter(e=>e.pos && !e.blocked && e.until>elapsed && e.elapsed<=elapsed && (e.kind!=="smoke"||activeSmoke(e,elapsed))) : [];
   const displayedMarkers = replay ? buildRadarMarkers(replayEvents,activeMap.mapName) : radarMarkers;
   const state = streamState(latestRound, visibleEvents, playing);
   const replayFrame = replay && (replayEvents.at(-1)?.snapshot ?? latestRound.startLoadouts);
@@ -4421,6 +4423,8 @@ function StreamFeed({
     : state.defusing ? (ru ? "Обезвреживание" : "Defusing")
     : state.bomb ? (ru ? "Бомба на " : "Bomb planted on ") + state.bomb
     : visibleEvents.at(-1)?.kind==="timeout" ? (ru?"Тайм-аут":"Timeout")+" · "+match[latestRound.timeoutCalled].tag
+    : activeAreas.some(e=>e.grenade==="flash") ? (ru?"Световая · ":"Flash · ")+activeAreas.findLast(e=>e.grenade==="flash").site
+    : activeAreas.some(e=>e.grenade==="he") ? "HE"
     : activeAreas.some(e=>e.kind!=="smoke") ? (ru?"Зажигательная · ":"Fire · ")+activeAreas.findLast(e=>e.kind!=="smoke").site
     : activeAreas.some(e=>e.kind==="smoke") && visibleEvents.at(-1)?.kind==="smoke" ? (ru?"Дым · ":"Smoke · ")+visibleEvents.at(-1).zone
     : state.strategy ?? (plan ? (ru?"Выход со спавна":"Deployment") : (ru?"Закупка":"Freeze time"));
@@ -4429,7 +4433,7 @@ function StreamFeed({
     : bomb && assets.lower ? (bomb === "B" ? "lower" : "upper")
     : displayedMarkers.at(-1)?.level ?? "upper";
   const ninja = winner && latestRound.reason==="defuse" && teams.find(team=>team.side==="T").alive>=2;
-  const highlight = winner && (mvp?.kills===5 ? "ACE" : latestRound.roundType[winner.key]==="eco" ? "ECO WIN" : ninja ? "NINJA DEFUSE" : latestRound.clutch ?
+  const highlight = winner && (mvp?.kills===5 ? "ACE" : mvp?.kills===4 ? "4K" : latestRound.roundType[winner.key]==="eco" ? "ECO WIN" : ninja ? "NINJA DEFUSE" : latestRound.clutch ?
     "CLUTCH  ·  1v"+latestRound.clutch.size : winner.alive===5 ? "FLAWLESS" : null);
   const levels = assets.lower ? [level, level === "lower" ? "upper" : "lower"] : ["upper"];
   return (
@@ -4491,11 +4495,11 @@ function StreamFeed({
               </div>
             ))}
             <div className="cast-utility">
-              {activeAreas.map(e=>{
-                const smoke=e.kind==="smoke";
-                return <span key={e.id} data-kind={smoke?"smoke":"fire"}>
-                  {smoke?<Cloud size={15}/>:<Flame size={15}/>}
-                  <span>{smoke ? (ru?"Дым":"Smoke") : (ru?"Огонь":"Fire")}</span>
+              {activeAreas.slice(-5).reverse().map(e=>{
+                const smoke=e.kind==="smoke",instant=e.grenade==="flash"?"FLASH":e.grenade==="he"?"HE":null;
+                return <span key={e.id} data-kind={instant??(smoke?"smoke":"fire")}>
+                  {instant?"✦":smoke?<Cloud size={15}/>:<Flame size={15}/>}
+                  <span>{instant??(smoke ? (ru?"Дым":"Smoke") : (ru?"Огонь":"Fire"))}{e.lineup!=null?" · PRO":""}</span>
                   <b>{e.site}</b><time>{Math.ceil(e.until-elapsed)}{ru?"с":"s"}</time>
                 </span>;
               })}
@@ -4536,8 +4540,8 @@ function StreamFeed({
           </div>
         ))}
       </footer>
-      {plan?.intro>0 && ms<plan.intro && <BroadcastIntro match={match} round={latestRound} ru={ru} sides={sides} />}
-      {intermission && <MapBreak match={playback.completed} ru={ru} />}
+      {plan?.intro>0 && ms<plan.intro && (round===13 ? <HalfReport rounds={activeMap.rounds.slice(0,12)} ru={ru}/> : <BroadcastIntro match={match} round={latestRound} ru={ru} sides={sides} />)}
+      {intermission && (ms-plan.replayEnd<3600?<MapMoment map={playback.completed.maps.filter(m=>m.finished).at(-1)} ru={ru}/>:<MapBreak match={playback.completed} ru={ru} />)}
       {expanded && <RadarExpandedModal motion={motion} mapName={activeMap.mapName} markers={displayedMarkers}
         latestMarker={latestRadarMarker} sideLookup={sides} onClose={() => setExpanded(false)} />}
     </section>
@@ -5834,7 +5838,7 @@ function RadarImageStage({
           top: ((bomb.y - viewBox.top) / viewBox.height) * 100 + "%",
         }}><Bomb size={14} />{bombSite}</div>}
         {motion && <Observer motion={motion} view={viewBox} frame={imageFrame} level={level} />}
-        {!motion && markers.filter((m) => m.recent && m.spatial && m.origin && m.positioned && clearLine(mapName,m.origin,m)).map((m) => (
+        {!motion && markers.filter((m) => m.recent && !m.grenadeKill && m.spatial && m.origin && m.positioned && clearLine(mapName,m.origin,m)).map((m) => (
           <svg key={m.id} className="cast-path" aria-hidden="true"
             viewBox={[viewBox.left, viewBox.top, viewBox.width, viewBox.height].join(" ")}>
             <line x1={m.origin.x} y1={m.origin.y} x2={m.displayX} y2={m.displayY} />
@@ -6684,6 +6688,8 @@ function StatsView({ filters, onFiltersChange, options, overview, stats, mobile 
     { id:"splits",label:ru?"Стороны и топ-5":"Sides & Top 5" },
     { id:"arms",label:ru?"Оружие":"Weapons" },
     { id:"routes",label:ru?"Маршруты":"Routes" },
+    { id:"context",label:ru?"Влияние":"Impact" },
+    { id:"lab",label:ru?"Лаборатория":"Lab" },
     { id: "form", label: ru?"Форма":"Form" },
   ];
 
@@ -7054,7 +7060,7 @@ function StatsView({ filters, onFiltersChange, options, overview, stats, mobile 
       >
         {notes[tab] && <p className="mb-4 text-sm text-muted">{notes[tab]}</p>}
         {rowsByTab[tab]?.length===0 && <p className="my-4 text-center text-muted">{ru?"Нет данных по выбранным фильтрам":"No data for these filters"}</p>}
-        {tab==="routes"?<MovementChart entries={matchHistory} mapFilter={filters.map} ru={ru}/>:<StatsDataTable
+        {tab==="lab"?<Lab teams={teams} ru={ru}/>:tab==="context"?<ContextStats entries={matchHistory} map={filters.map} ru={ru}/>:tab==="routes"?<MovementChart entries={matchHistory} mapFilter={filters.map} ru={ru}/>:<StatsDataTable
           columns={columnsByTab[tab]}
           rows={rowsByTab[tab]}
           rowKey={tab === "players" ? "key" : tab === "maps" ? "mapName" : ["clutches","openings","utility","form"].includes(tab) ? "nickname" : ["positions","duels","leaders","splits","arms"].includes(tab)?"key":"name"}
@@ -7230,7 +7236,7 @@ function ComparePlayersModal({ players, onClose }) {
 }
 
 function ResultsView({ results, mobile = false, onSelectPlayer }) {
-  const { t } = useI18n();
+  const { t,language } = useI18n();
   const [statsMode, setStatsMode] = useState("combined");
   const [resultsMode, setResultsMode] = useState("overview");
   const teamAPlayers = results.players.filter((player) => player.teamKey === "teamA");
@@ -7271,6 +7277,7 @@ function ResultsView({ results, mobile = false, onSelectPlayer }) {
           </div>
         </div>
       </Panel>
+      <Review key={results.id} results={results} ru={language==="ru"}/>
       <div className="flex justify-end">
         <ResultsModeSwitch mode={resultsMode} onChange={setResultsMode} />
       </div>

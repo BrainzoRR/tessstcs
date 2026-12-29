@@ -9,7 +9,7 @@ export function inform(observer, squad, report, at) {
   for (const mate of squad) {
     if (mate === observer || !mate.p.alive) continue;
     const delay = 0.35 + (200 - observer.p.gameSense - mate.p.gameSense) / 95;
-    const due = at + delay;
+    const due = at + delay * (1-(observer.bonds?.[mate.id]??0)*.25);
     // Faster callers may overtake older radio messages.
     const index = mate.radio.findIndex((message) => message.due > due);
     mate.radio.splice(index < 0 ? mate.radio.length : index, 0, { fact, due });
@@ -46,6 +46,7 @@ export function sector(map, pos) {
 }
 
 export function observe(map, bot, enemy, side, at, visual, bomb) {
+  if(visual && at<bot.blindUntil)return;
   const prior = bot.memory.get(enemy.id);
   if (prior && at - prior.at < 1 && (prior.kind === "visual" || !visual)) return;
   if (!visual) {
@@ -112,7 +113,7 @@ export function readiness(map, bot, enemy, at) {
   const running = bot.leg && bot.leg.pace > bot.speed * 0.6;
   const height = Math.max(-1, Math.min(1, (elevation(map, bot.pos) - elevation(map, enemy.pos)) / 132));
   return (
-    0.17 * aim +
+    0.17 * aim + (at<bot.suppressedUntil?-.16:0) +
     (recent ? 0.1 : 0) +
     (running ? -0.12 : 0.05) +
     height * 0.08 +

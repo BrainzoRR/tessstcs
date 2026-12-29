@@ -57,7 +57,7 @@ export function historyEntry(id = "match-1") {
 }
 
 export function harness(initialEntries = [], archiveDisabled = false) {
-  const { entryToRow, rowToEntry } = loadTypeScript("../src/lib/db-sync.ts", { "./historyValidation.js": validation, "./archivePayload.js": payload });
+  const { entryToRow, rowToEntry, saveRecord } = loadTypeScript("../src/lib/db-sync.ts", { "./historyValidation.js": validation, "./archivePayload.js": payload });
   const stored = new Map(initialEntries.map((entry) => [entry.id, { ...entryToRow(entry), createdAt: new Date(entry.date) }]));
   const calls = [];
   const matchRecord = {
@@ -88,7 +88,7 @@ export function harness(initialEntries = [], archiveDisabled = false) {
   const mocks = {
     "next/server": { NextResponse: { json: (body, init = {}) => ({ status: init.status ?? 200, body }) } },
     "@/lib/db": { db: { matchRecord }, archiveDisabled },
-    "@/lib/db-sync": { entryToRow, rowToEntry },
+    "@/lib/db-sync": { entryToRow, rowToEntry, saveRecord },
     "@/lib/historyValidation.js": validation,
   };
   return {

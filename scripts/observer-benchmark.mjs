@@ -1,3 +1,4 @@
+import { activeSmoke, library } from "../src/lib/lineups.js";
 import { MAP_POOL, RESERVE_MAPS, ROLES, createMatchFromSetup, simulateRound } from "../src/lib/simulation.js";
 
 // Dependency-free current-engine measurement, not a claimed before/after result.
@@ -92,6 +93,14 @@ const combat = {
   pickups: 0,
   collaterals: 0,
   feints: 0,
+  flashes: 0,
+  blinded: 0,
+  pro: 0,
+  utility: 0,
+  grenadeKills: 0,
+  holes: 0,
+  prefires: 0,
+  badThrows: 0,
   blindShots: 0,
 };
 const contacts = {
@@ -138,7 +147,28 @@ for (let i = 0; i < rounds; i++) {
   if (s.timeline.some((e, i, list) => i && e.elapsed < list[i - 1].elapsed)) invalid++;
   const { tracks } = buildMovement(s);
   const smoke = s.timeline.filter((e) => e.kind === "smoke");
-  const clouds = (at) => smoke.filter((e) => e.elapsed <= at && e.until > at);
+  const clouds = (at) => smoke.filter((e) => activeSmoke(e, at));
+  for (const e of s.timeline) {
+    if (e.kind === "flash" && !e.friendly) combat.blinded++;
+    if (e.thrownAt == null || !e.origin) continue;
+    combat.utility++;
+    if (e.grenade === "flash") combat.flashes++;
+    combat.holes += e.gaps?.length ?? 0;
+    const owner = tracks.find((t) => t.id === e.actorId);
+    if (
+      !owner ||
+      owner.death < e.thrownAt ||
+      distance(positionAt(owner, e.thrownAt), e.origin) > 0.001 ||
+      e.thrownAt >= e.elapsed
+    )
+      combat.badThrows++;
+    if (e.lineup != null) {
+      combat.pro++;
+      const l = library(s.mapName)[e.lineup];
+      if (!l || l.ct !== e.ct || distance(l.start, e.origin) > 26 || distance(l.end, e.pos) > 16)
+        combat.badThrows++;
+    }
+  }
   combat.pickups += s.economy.pickups.length;
   combat.feints += s.timeline.filter((e) => e.fakeDefuse).length;
   combat.collaterals += kills.filter((e) => e.collateral).length;
@@ -151,6 +181,10 @@ for (let i = 0; i < rounds; i++) {
       denyWeapon: "denied",
     }[a.kind];
     if (type) combat[type]++;
+    if (a.kind === "prefire") {
+      combat.prefires++;
+      if (!canSee(s.mapName, a.from, a.to, [])) combat.blindShots++;
+    }
     if (a.kind !== "shot") continue;
     combat.shots++;
     if (a.damage) combat.hits++;
@@ -168,6 +202,10 @@ for (let i = 0; i < rounds; i++) {
     const a = tracks.find((t) => t.id === kill.killerId),
       b = tracks.find((t) => t.id === kill.victimId);
     contacts.kills++;
+    if (kill.grenadeKill) {
+      combat.grenadeKills++;
+      continue;
+    }
     r.distances.push((distance(kill.killerPositionSeed, kill.victimPositionSeed) * 250) / speed);
     r.trades += Number(kill.traded);
     if (!canSee(s.mapName, positionAt(a, kill.elapsed), positionAt(b, kill.elapsed), clouds(kill.elapsed)))
@@ -255,6 +293,6 @@ if (args.includes("--audit")) {
       };
     }),
   );
-  if (invalid || travel || contacts.noExchange || contacts.obscured || combat.blindShots)
+  if (invalid || travel || contacts.noExchange || contacts.obscured || combat.blindShots || combat.badThrows)
     process.exitCode = 1;
 }

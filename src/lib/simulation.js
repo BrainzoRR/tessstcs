@@ -1,3 +1,4 @@
+import { counterPlan, ENGINE } from "./preparation.js";
 import {styles, bookOf,combineCalls,adjustPlan,callWeight} from "./playbook.js";
 import {volley} from "./gunplay.js";
 import {sightline} from "./contacts.js";
@@ -1552,6 +1553,10 @@ export function createMatchFromSetup(teamAInput, teamBInput, settings = {}) {
   const result = withRandomState(rng, () => {
   const teamA = normalizeTeam(teamAInput);
   const teamB = normalizeTeam(teamBInput);
+  if(settings.reports){
+    teamA.report=deepClone(settings.reports.teamA);
+    teamB.report=deepClone(settings.reports.teamB);
+  }
   const veto = simulateVeto(teamA, teamB, settings.format ?? "BO3",settings);
   const tournament = {
     name: settings.tournamentName?.trim() || "Custom Event",
@@ -1583,6 +1588,12 @@ export function createMatchFromSetup(teamAInput, teamBInput, settings = {}) {
   };
   });
   result.rng = rng;
+  const clean=team=>{const {logo,report,...roster}=team;return deepClone(roster);};
+  result.record=JSON.parse(JSON.stringify({version:ENGINE,teamA:clean(teamAInput),teamB:clean(teamBInput),settings:{
+    seed:rng.seed,format:result.format,matchDate:result.tournament.matchDate,stage:result.tournament.stage,
+    tournamentName:result.tournament.name,eventType:result.tournament.eventType,
+    singleMap:settings.singleMap,reserveFor:settings.reserveFor,reports:settings.reports
+  }}));
   return result;
 }
 
@@ -1767,7 +1778,8 @@ function shouldBuyHelmet(roundType) {
 
 function purchasePlayerLoadout(player, side, roundType, hero) {
   const next = deepClone(player);
-  let bank = next.money;
+  const reserve=next.role==="AWPer" && roundType==="eco" && !hero ? Math.min(next.money,3300):0;
+  let bank = next.money-reserve;
   let spent = 0;
   let inventory =
     roundType === "pistol" ? createInventory(side) : deepClone(next.inventory ?? createInventory(side));
@@ -1847,7 +1859,7 @@ function purchasePlayerLoadout(player, side, roundType, hero) {
   }
 
   inventory = updateInventoryMeta(inventory);
-  next.money = bank;
+  next.money = bank + reserve;
   next.roundLoadout = inventory;
   return { player: next, spent, loadoutValue: inventory.value };
 }
@@ -2076,40 +2088,6 @@ function consumeUtility(player, utilityName) {
   }
 }
 
-function maybeFlashSupport(teamState, peeker, nearby) {
-  const flashers = getAlivePlayers(teamState).filter((player) =>
-    player !== peeker && nearby(player) && player.roundLoadout.utilityItems.includes("flash")
-  );
-
-  if (!flashers.length || random() > average(flashers.map((player) => player.utility)) / 140) {
-    return null;
-  }
-
-  const flasher = weightedPick(flashers, (player) => player.utility + player.gameSense);
-  consumeUtility(flasher, "flash");
-  return flasher;
-}
-
-function maybeUtilityDamage(team, target, zone, site, teamStates, roundFlags, logs, timeline, elapsed, nearby) {
-  const grenades = ["he"];
-  const throwers = getAlivePlayers(team).filter((p) =>
-    nearby(p) && p.roundLoadout.utilityItems.some((item) => grenades.includes(item)));
-  if (!throwers.length || random() > teamAverage(team, "utility") / 125) return;
-  const thrower = weightedPick(throwers, (p) => p.utility + p.gameSense);
-  const grenade = grenades.find((item) => thrower.roundLoadout.utilityItems.includes(item));
-  consumeUtility(thrower, grenade);
-  // Opening utility only, before any lethal contact.
-  const damage = Math.min(target.hp - 1, Math.round(rand(18, 44) * thrower.utility / 90));
-  target.hp -= damage;
-  thrower.stats.damage += damage;
-  roundFlags[thrower.id].damage += damage;
-  if (damage >= 26) roundFlags[target.id].damager = thrower;
-  elapsedLog(logs, elapsed, `${thrower.nickname} tags ${target.nickname} with ${grenade} at ${zone} for ${damage}`, "utility", {
-    timeline, snapshot: buildPlaybackSnapshot(teamStates),
-    meta: { actorId: thrower.id, victimId: target.id, zone, site, damage, grenade },
-  });
-}
-
 function consistencyRoll(player) {
   const spread = ((100 - player.consistency) / 100) * 0.38;
   return 1 + (random() * 2 - 1) * spread;
@@ -2148,7 +2126,7 @@ function resolveDuelEvent({
 }) {
   const winnerTeam=teamStates[winnerTeamKey], loserTeam=teamStates[loserTeamKey];
   const zone = angle[loserTeam.side], killerZone = angle[winnerTeam.side];
-  const weapon = getWeapon(winner.roundLoadout.weaponId);
+  const weapon = shot.grenade?{label:shot.grenade.toUpperCase(),killReward:300}:getWeapon(winner.roundLoadout.weaponId);
   const headshot = shot.part==="head";
   const damage = shot.damage;
   loser.alive = false;
@@ -2197,7 +2175,7 @@ function resolveDuelEvent({
   elapsedLog(
     logs,
     elapsed,
-    `${prefix} with ${getWeapon(winner.roundLoadout.weaponId).label} at ${zone}${headshot ? " [HS]" : ""}`,
+    `${prefix} with ${weapon.label} at ${zone}${headshot ? " [HS]" : ""}`,
     "kill",
     {
       timeline,
@@ -2227,7 +2205,7 @@ function resolveDuelEvent({
         collateral: Boolean(shot.collateral),
         flashAssistId: flashSupport?.id !== winner.id ? flashSupport?.id ?? null : null,
         phase,
-        weaponLabel: getWeapon(winner.roundLoadout.weaponId).label,
+        weaponLabel: weapon.label, ...(shot.grenade?{grenadeKill:shot.grenade,thrownAt:shot.thrownAt}:{}),
       },
     }
   );
@@ -2416,8 +2394,11 @@ function simulateRoundInternal(teamAStateInput, teamBStateInput, mapName, econom
   };
 
   const pressure = roundContext.isOvertime ? 1 : Math.max(...Object.values(economy.score)) >= 11
-    ? 0.85 : roundContext.stage === "Grand Final" ? 0.45 : 0;
+    ? 0.85 : /final/i.test(roundContext.stage??"") ? (/semi/i.test(roundContext.stage)?.28:.5) : 0;
   for (const key of ["teamA", "teamB"]) prepareMind(teamStates[key], roundContext.timeoutCalled === key, pressure);
+  for(const team of Object.values(teamStates))for(const p of team.players){
+    p.mentalEdge+=.09*(team.team.report?.cohesion??0) - Math.max(0,(roundContext.mapIndex??0)-1)*.025*(1-p.consistency/100);
+  }
   const roundFlags = createRoundFlags(teamStates.teamA, teamStates.teamB);
   const startLoadouts = buildPlaybackSnapshot(teamStates);
   const tKey = teamStates.teamA.side === "T" ? "teamA" : "teamB";
@@ -2445,6 +2426,7 @@ function simulateRoundInternal(teamAStateInput, teamBStateInput, mapName, econom
   const timing = tempo(mapName, random(), rand(-0.24,0.24));
   const plans = Object.fromEntries([tKey,ctKey].map(k=>[k,combineCalls(teamStates[k],mapName,roundContext.timeoutCalled===k)]));
   const attack=plans[tKey],defense=plans[ctKey];
+  counterPlan(teamStates[ctKey],mapName,defense);
   adjustPlan(timing,attack,defense);
   const strategy = chooseStrategy(mapName, teamStates[tKey], timing.shareA,attack);
   if(strategy.id==="fake" && attack.double)strategy.label="double "+strategy.label;
@@ -2522,16 +2504,26 @@ function simulateRoundInternal(teamAStateInput, teamBStateInput, mapName, econom
   };
   const battle=playBattle({
     map:mapName,teams:teamStates,lanes,attack,defense,catalog:WEAPON_CATALOG,refresh:updateInventoryMeta,target:plantSite,probe,fake:strategy.id==="fake"?strategy.site:null,timing,emit,consume:consumeUtility,
-    damage(event,player,at) {
-      const thrower=[...teamStates[tKey].players,...teamStates[ctKey].players].find(p=>p.id===event.actorId);
-      if (teamStates[tKey].players.includes(thrower)===teamStates[tKey].players.includes(player)) return;
-      const damage=Math.min(player.hp-1,16);
-      if (damage<=0) return;
+    damage(event,actor,other,at,amount,lastDeath) {
+      const player=other.p,thrower=actor.p;
+      const damage=Math.min(player.hp,amount);
+      if(damage<=0)return null;
       player.hp-=damage;
       thrower.stats.damage+=damage;
       roundFlags[thrower.id].damage+=damage;
-      roundFlags[player.id].damager=thrower;
-      emit(at,"damage",thrower.nickname+" burns "+player.nickname,{actorId:thrower.id,victimId:player.id,damage,fireDamage:true});
+      if(player.hp>0){
+        if(damage>=26)roundFlags[player.id].damager=thrower;
+        emit(at,"damage",thrower.nickname+" · "+event.grenade+" −"+damage,{actorId:thrower.id,victimId:player.id,damage,fireDamage:event.grenade!=="he",utilityHit:event.grenade});
+        return null;
+      }
+      elapsed=at;
+      const seeds=actor.ct?{T:other.pos,CT:event.origin}:{T:event.origin,CT:other.pos};
+      const death=resolveDuelEvent({winner:thrower,loser:player,winnerTeamKey:actor.team,loserTeamKey:other.team,teamStates,
+        shot:{damage,grenade:event.grenade,thrownAt:event.thrownAt,part:"blast"},phase:"utility",range:"mid",...sightline(mapName,seeds.T,seeds.CT),seeds,
+        logs,elapsed,roundFlags,firstKillTaken:!!lastDeath,flashSupport:at<=other.blindUntil?other.flasher:null,
+        lastDeath,tacticalPenalty,timeline});
+      maybeClutch(tKey,ctKey);maybeClutch(ctKey,tKey);
+      return death;
     },
     duel({t,ct,at,edge,angle,phase,site,range,nearby,lastDeath,burst,actions,collateral}) {
       elapsed=at;
@@ -2539,17 +2531,6 @@ function simulateRoundInternal(teamAStateInput, teamBStateInput, mapName, econom
         burst.started=true;
         const first=random()<clamp(.5+edge*.38,.12,.88);
         const attacker=first?t:ct, defender=first?ct:t;
-        if(!lastDeath && !burst.retry) {
-          maybeUtilityDamage(teamStates[attacker.team],defender.p,angle[defender.side],site,teamStates,roundFlags,logs,timeline,at,nearby);
-        }
-        const flash=maybeFlashSupport(teamStates[attacker.team],attacker.p,nearby);
-        if(flash) {
-          defender.blindUntil=at+.45+flash.utility*.007;
-          defender.flasher=flash;
-          emit(at,"flash",flash.nickname+" flashes "+defender.p.nickname,{
-            actorId:flash.id,victimId:defender.id,zone:angle[defender.side],site,blindUntil:defender.blindUntil,
-          });
-        }
         burst.skills=[t,ct].map(bot=>{
           const p=bot.p, team=teamStates[bot.team];
           return duelStrength(p,getWeapon(p.roundLoadout.weaponId),{
@@ -2564,6 +2545,7 @@ function simulateRoundInternal(teamAStateInput, teamBStateInput, mapName, econom
       function hit(bot,other,shot) {
         const p=bot.p,v=other.p,d=shot.damage;
         v.hp-=d;
+        other.taggedUntil=at+.65;
         p.stats.damage+=d;
         roundFlags[p.id].damage+=d;
         const flag=roundFlags[v.id];
@@ -2632,6 +2614,7 @@ function simulateRoundInternal(teamAStateInput, teamBStateInput, mapName, econom
   for(const key of [tKey,ctKey]){
     const team=teamStates[key];
     team.lastBuy=roundContext.roundType[key];
+    team.lastEnemyBuy=roundContext.roundType[key==="teamA"?"teamB":"teamA"];
     team.reads=[...(team.reads??[]),key===tKey?plantSite:observed??"unknown"].slice(-4);
   }
   settleMind(teamStates[winnerKey], roundFlags, true, upset, clutchWinner);
@@ -2889,6 +2872,7 @@ function stepMatchInternal(matchInput) {
       roundType,
       matchFormat: match.format,
       stage: match.tournament.stage,
+      mapIndex:match.currentMapIndex,
     }
   );
 
@@ -3123,6 +3107,7 @@ export function buildResultsData(matchInput) {
 
   return {
     id: match.id,
+    record: match.record,
     createdAt: match.createdAt,
     finishedAt: new Date().toISOString(),
     format: match.format,

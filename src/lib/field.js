@@ -100,7 +100,7 @@ export function droppedArms(map, bots, catalog, refresh, emit, actions) {
 export function shootingReport(actions) {
   const report = {};
   for (const a of actions) {
-    if (a.kind !== "shot") continue;
+    if (a.kind !== "shot" && a.kind !== "prefire") continue;
     const entry = (report[a.id] ??= {});
     const row = (entry[a.weapon] ??= [0, 0, 0]);
     row[0]++;
@@ -169,7 +169,11 @@ export function highPeek(map, b, bots, actions, at) {
       distance(a.pos, b.pos) < 9 &&
       clearLine(map, a.pos, b.pos),
   );
-  if (!mate && crate[4] > 99) return;
+  if (!mate && (crate[4] > 99 || (b.p.gameSense > 70 && b.traits.aggression <= 0))) {
+    b.lift = { kind: "crouch", at, end: at + 1.25, id: b.id, height: -18 };
+    actions.push(b.lift);
+    return;
+  }
   const event = {
     kind: mate ? "boost" : "jump",
     at,

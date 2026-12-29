@@ -20,6 +20,16 @@ export function planBuy(team, enemy, round, overtime, score = {}) {
   if (finalRound || facingPoint) return "force";
   const nextLoss = 1400 + 500 * Math.min(4, (team.lossLevel ?? 0) + 1);
   const nextReady = team.players.filter((p) => primary(p) || p.money + nextLoss >= kitCost(team)).length;
+  const twoLosses = nextLoss + Math.min(nextLoss + 500, 3400);
+  const sniper = team.players.find((p) => p.role === "AWPer" && !primary(p));
+  if (
+    sniper &&
+    opposing >= 3 &&
+    available < 3 &&
+    sniper.money + nextLoss < 5400 &&
+    sniper.money + twoLosses >= 5400
+  )
+    return "eco";
   if (available <= 2 && opposing >= 3 && nextReady >= 4) return "eco";
   if (available >= 3 || (bank >= 2450 && opposing < 3)) return "force";
   return "eco";
@@ -41,7 +51,9 @@ export function reserveDrops(team, mode, catalog) {
   const reserve = (p) => (primary(p) ? (p.inventory.armor ? 400 : 1200) : kitCost(team));
   const priority = (p) => p.aim + (p.role === "AWPer" ? 12 : 0);
   const needs = players
-    .filter((p) => !primary(p) && p.money < catalog[standard].cost + 650)
+    .filter(
+      (p) => !primary(p) && p.money < (p.role === "AWPer" ? catalog.AWP.cost : catalog[standard].cost) + 650,
+    )
     .sort((a, b) => priority(b) - priority(a));
   for (const receiver of needs) {
     const donor = players
@@ -51,7 +63,7 @@ export function reserveDrops(team, mode, catalog) {
     const budget = donor.money - reserve(donor);
     const weapon = receiver.role === "AWPer" && budget >= catalog.AWP.cost ? "AWP" : standard;
     const cost = catalog[weapon].cost;
-    if (budget < cost) continue;
+    if (budget < cost || (weapon === standard && receiver.money >= cost + 650)) continue;
     donor.money -= cost;
     receiver.inventory.weaponId = weapon;
     receiver.inventory.weaponType = catalog[weapon].type;

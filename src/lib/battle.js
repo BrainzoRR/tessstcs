@@ -1,8 +1,9 @@
+import { selectThrow, activeSmoke, blastFlash } from "./lineups.js";
 import { acquisition, loadGun, serviceGun, aligned } from "./gunplay.js";
 import { traits } from "./playbook.js";
 import { fallBack, droppedArms, shootingReport, recordRoute, sweepCorner, highPeek } from "./field.js";
 import { raisedPoint, advance, canSee, formation, hold, isFire, maneuver, step } from "./movement.js";
-import { distance, mapLayout, nearestLane, point, route, walk } from "./navigation.js";
+import { clearLine, distance, mapLayout, nearestLane, point, route, walk } from "./navigation.js";
 import { sightline } from "./contacts.js";
 import { face, inform, observe, recall, rotateTo, rotationPoint, readiness, canRetake } from "./intel.js";
 import { random } from "./simulationRandom.js";
@@ -38,6 +39,13 @@ function utilityPlan(map, site, target, executeAt, opening, fake) {
           [executeAt - 8, false, "molotov", nearestLane(map, point(layout[fake][0])), fake],
         ]
       : []),
+    [opening - 5, false, "smoke", nearestLane(map, point(layout.Mid[1])), "Mid"],
+    [opening - 3, false, "flash", nearestLane(map, point(layout.Mid[1])), "Mid"],
+    [opening + 1, true, "he", nearestLane(map, point(layout.Mid[0])), "Mid"],
+    [executeAt - 3, false, "flash", site, target],
+    [executeAt + 1, false, "he", cover, target],
+    [executeAt + 2, true, "flash", defensive, target],
+    [executeAt + 8, false, "flash", cover, target],
     [executeAt - 6, true, "incendiary", defensive, target],
     [executeAt + 3, true, "incendiary", walk(entry, Math.max(0, entry.length - 13)), target],
     [executeAt - 3, false, "smoke", cover, target],
@@ -95,6 +103,8 @@ export function playBattle({
   for (const b of bots) {
     b.gun = loadGun(b.p.roundLoadout.weaponId);
     b.traits = traits(b.p);
+    b.bonds = teams[b.team].team.report?.pairs?.[b.id];
+    b.traits.teamplay *= 1 + (teams[b.team].team.report?.cohesion ?? 0) * 0.12;
     b.nextLoot = 0;
     if (!b.ct && b.p.role === "Support" && b.lane === target) {
       b.release = executeAt - 0.75;
@@ -166,62 +176,104 @@ export function playBattle({
     possession,
   });
 
-  function throwAt([, ct, grenade, pos, lane], at) {
-    // Reactive defensive grenades require information, even on a fake.
+  const airborne = [];
+  function throwAt([, ct, grenade, goal, lane], at) {
+    const squad = ct ? cts : ts;
     if (
       ct &&
       at >= executeAt - 6 &&
+      !plantedAt &&
       !cts.some((b) => alive(b) && [...b.memory.values()].some((f) => f.lane === lane))
     )
       return;
-    const pool = (ct ? cts : ts).filter(
+    const pool = squad.filter(
       (b) =>
         alive(b) &&
         b !== defusing?.bot &&
-        !(b === carrier && pos === site) &&
-        !(b === carrier && plantStart) &&
-        b.p.roundLoadout.utilityItems.includes(grenade) &&
-        near(b.pos, pos, 155) &&
-        route(map, b.pos, pos).length <= 185,
+        !(b === carrier && plantStart && !plantedAt) &&
+        !b.engaged &&
+        !(b.busyUntil > at) &&
+        !b.gun.reload &&
+        b.p.roundLoadout.utilityItems.includes(grenade),
     );
-    const actor = pool.sort(
-      (a, b) => distance(a.pos, pos) - distance(b.pos, pos) + (b.p.utility - a.p.utility) * 0.7,
-    )[0];
-    if (!actor) return;
+    const selected = selectThrow(map, pool, ct, grenade, goal, at);
+    if (!selected) return;
+    const { actor, pos, lineup, flight } = selected;
+    const smoke = grenade === "smoke",
+      fire = isFire({ grenade });
     if (
-      grenade === "smoke" &&
-      zones.some((e) => e.kind === "smoke" && e.until > at + 4 && near(e.pos, pos, 24))
+      smoke &&
+      [...zones, ...airborne].some(
+        (e) => e.grenade === "smoke" && (e.until ?? Infinity) > at + 4 && near(e.pos, pos, 24),
+      )
     )
       return;
-    const smoke = grenade === "smoke";
-    if (!smoke && zones.some((e) => e.until > at && e.kind === "smoke" && near(e.pos, pos, e.radius))) return;
-    if (!smoke && (ct ? cts : ts).some((b) => alive(b) && near(b.pos, pos, 17))) return;
+    if ((fire || grenade === "he") && squad.some((b) => alive(b) && near(b.pos, pos, 17))) return;
     consume(actor.p, grenade);
-    const listeners = ct ? ts : cts;
-    const witness = listeners.find((b) => alive(b) && near(b.pos, pos, 95));
-    if (witness) inform(witness, listeners, { key: "utility-" + lane, lane, kind: "grenade", pos }, at);
-    const duration = smoke ? 18 : ct ? 5.5 : 7;
-    const area = {
+    actor.busyUntil = at + 1.25;
+    actor.gun.next = Math.max(actor.gun.next, at + 0.75);
+    const land = at + Math.max(1, Math.round(flight / step)) * step;
+    airborne.push({
       actorId: actor.id,
+      ct,
       grenade,
       site: lane,
       zone: lane,
       pos,
-      origin: actor.pos,
-      radius: smoke ? 19 : 16,
+      origin: { ...actor.pos },
+      thrownAt: at,
+      ...(lineup != null ? { lineup } : {}),
+      land,
+    });
+  }
+
+  function injure(e, b, at, amount) {
+    if (!alive(b) || b.ct === e.ct) return;
+    const actor = bots.find((o) => o.id === e.actorId);
+    const death = damage(e, actor, b, at, amount, lastDeath);
+    if (death) {
+      lastDeath = death;
+      guns.drop(b, at);
+    }
+  }
+  function detonate(e, at) {
+    const { ct, grenade, site: lane, pos } = e;
+    const listeners = ct ? ts : cts;
+    const witness = listeners.find((b) => alive(b) && near(b.pos, pos, 95));
+    if (witness) inform(witness, listeners, { key: "utility-" + lane, lane, kind: "grenade", pos }, at);
+    const smoke = grenade === "smoke",
+      fire = isFire(e);
+    const duration = smoke ? 18 : fire ? (ct ? 5.5 : 7) : 1.25;
+    const clouds = zones.filter((o) => activeSmoke(o, at));
+    const blocked = fire && clouds.some((o) => near(o.pos, pos, o.radius));
+    const area = emit(at, smoke ? "smoke" : "utility", grenade.toUpperCase() + " · " + lane, {
+      ...e,
+      radius: smoke ? 19 : fire ? 16 : grenade === "he" ? 35 : 95,
       duration,
       until: at + duration,
-    };
-    if (smoke)
-      for (const e of zones) {
-        if (isFire(e) && e.until > at && near(e.pos, pos, area.radius)) {
-          e.until = at;
-          e.duration = at - e.elapsed;
+      blocked,
+    });
+    if (blocked) return;
+    if (smoke) {
+      for (const o of zones)
+        if (isFire(o) && o.until > at && near(o.pos, pos, area.radius)) {
+          o.until = at;
+          o.duration = at - o.elapsed;
         }
-      }
-    zones.push(
-      emit(at, smoke ? "smoke" : "utility", actor.p.nickname + " · " + grenade + " · " + lane, area),
-    );
+    }
+    if (fire || smoke) zones.push(area);
+    else if (grenade === "flash") blastFlash(map, area, bots, clouds, at, emit);
+    else if (grenade === "he") {
+      for (const o of clouds) if (near(o.pos, pos, 24)) (o.gaps ??= []).push([at, at + 1.5]);
+      for (const b of listeners)
+        if (near(b.pos, pos, 35) && canSee(map, pos, b.pos, []))
+          injure(
+            area,
+            b,
+            at,
+            Math.max(1, Math.round((b.p.roundLoadout.armor ? 58 : 104) * (1 - distance(b.pos, pos) / 35))),
+          );
+    }
   }
 
   function nearbyKit(bot, squad) {
@@ -234,13 +286,12 @@ export function playBattle({
   function spots(bot, enemy, gap, at) {
     if (gap <= 40 || !bot.facing) return true;
     const known = bot.memory.get(enemy.id);
+    if (at < bot.blindUntil) return false;
     const bearing = Math.atan2(enemy.pos.y - bot.pos.y, enemy.pos.x - bot.pos.x);
     return Math.cos(bearing - bot.facing.yaw) > 0.18 || Boolean(known && at - known.at < 2);
   }
 
   for (let at = 0; at <= 155; at += step) {
-    const attackers = ts.filter(alive),
-      defenders = cts.filter(alive);
     if (plantedAt && at >= plantedAt + 40) {
       emit(at, "bomb", "Bomb explodes on " + target, {
         bombExploded: true,
@@ -255,7 +306,9 @@ export function playBattle({
       return finish(true, "time", at);
     }
     while (throws.length && throws[0][0] <= at) throwAt(throws.shift(), at);
-    const clouds = zones.filter((e) => e.kind === "smoke" && e.until > at);
+    for (let i = airborne.length - 1; i >= 0; i--)
+      if (airborne[i].land <= at) detonate(airborne.splice(i, 1)[0], at);
+    const clouds = zones.filter((e) => activeSmoke(e, at));
     const fire = zones.filter((e) => isFire(e) && e.until > at);
     for (const b of bots) {
       if (alive(b)) {
@@ -273,9 +326,13 @@ export function playBattle({
     for (const e of fire) {
       if ((at - e.elapsed) % 1 === 0)
         for (const b of bots) {
-          if (alive(b) && near(b.pos, e.pos, e.radius)) damage(e, b.p, at);
+          if (alive(b) && near(b.pos, e.pos, e.radius) && canSee(map, e.pos, b.pos, [])) injure(e, b, at, 20);
         }
     }
+    const attackers = ts.filter(alive),
+      defenders = cts.filter(alive);
+    if (!cts.some(alive)) return finish(false, "elimination", at);
+    if (!ts.some(alive) && !plantedAt) return finish(true, "elimination", at);
     for (const pair of pairings) {
       const { t, ct } = pair;
       if (!alive(t) || !alive(ct)) continue;
@@ -314,6 +371,54 @@ export function playBattle({
       t.engaged = ct.engaged = true;
       visible.push({ pair, gap });
     }
+    // A speculative burst aims only at a recent call, never at the hidden
+    // player's current location. It spends ammo and can suppress an angle.
+    for (const b of bots) {
+      if (
+        !alive(b) ||
+        b.engaged ||
+        b === defusing?.bot ||
+        (b === carrier && plantStart && !plantedAt) ||
+        at < b.blindUntil ||
+        b.gun.reload ||
+        b.gun.rounds < 4 ||
+        b.gun.id === "AWP" ||
+        b.gun.next > at ||
+        b.probeAfter > at
+      )
+        continue;
+      for (const f of b.memory.values()) {
+        if (
+          f.kind !== "visual" ||
+          at - f.at > 2 ||
+          distance(b.pos, f.pos) > 88 ||
+          !clearLine(map, b.pos, f.pos)
+        )
+          continue;
+        const smoke = !canSee(map, b.pos, f.pos, clouds);
+        if (!smoke && (!b.leg || b.p.gameSense < 76)) continue;
+        b.probeAfter = at + 3;
+        if (random() > b.p.gameSense / (smoke ? 135 : 240)) break;
+        face(b, f.pos, at);
+        b.gun.last = at;
+        b.gun.next = at + b.gun.interval;
+        b.gun.rounds--;
+        actions.push({
+          id: b.id,
+          kind: "prefire",
+          at,
+          from: b.pos,
+          to: f.pos,
+          smoke,
+          weapon: b.gun.id,
+          rounds: b.gun.rounds,
+          damage: 0,
+        });
+        for (const o of b.ct ? ts : cts)
+          if (near(o.pos, f.pos, 11) && clearLine(map, b.pos, o.pos)) o.suppressedUntil = at + 0.6;
+        break;
+      }
+    }
     // Prioritize a current exchange, then the closest new threat. Multiple
     // independent duels can run simultaneously. A third player holds to trade.
     visible.sort((a, b) => Number(!!b.pair.burst) - Number(!!a.pair.burst) || a.gap - b.gap);
@@ -340,6 +445,13 @@ export function playBattle({
         pair.last = at;
         for (const actor of [t, ct]) {
           const delay = acquisition(actor, actor.ct ? -pair.edge : pair.edge, at);
+          if (pair.burst.moving.includes(actor.id))
+            actions.push({
+              kind: "counterStrafe",
+              at,
+              id: actor.id,
+              end: at + Math.min(delay, 0.5 - 0.22 * actor.traits.movement),
+            });
           actor.gun.next = Math.max(actor.gun.next, at + delay, actor.ready);
         }
         bursts.push(pair.burst);
@@ -443,7 +555,11 @@ export function playBattle({
             [ct, t],
           ]) {
             if (b === defusing?.bot || (b === carrier && plantStart)) continue;
-            const hurt = b.p.hp < 57 || b.gun.reload || (b.gun.id === "AWP" && at - b.gun.last <= step);
+            const hurt =
+              (rival.gun.id === "AWP" && b.p.gameSense >= 72) ||
+              b.p.hp < 57 ||
+              b.gun.reload ||
+              (b.gun.id === "AWP" && at - b.gun.last <= step);
             if (
               (hurt || at - pair.burst.from > 1.5) &&
               random() < 0.35 - b.traits.aggression * 0.11 &&
@@ -458,9 +574,14 @@ export function playBattle({
       const survivor = alive(t) ? t : ct;
       const dead = alive(t) ? ct : t;
       guns.drop(dead, at);
-      if (survivor.gun.id === "AWP" && survivor !== carrier)
+      survivor.transferUntil = at + 0.6;
+      if (
+        (survivor.gun.id === "AWP" || (survivor.p.gameSense >= 78 && random() < 0.3)) &&
+        survivor !== carrier &&
+        !visible.some((v) => v.pair !== pair && (v.pair.t === survivor || v.pair.ct === survivor))
+      )
         fallBack(map, survivor, dead, at, "relocate", actions);
-      survivor.ready = at + 0.26;
+      survivor.ready = at + (survivor.p.aim >= 85 ? 0.13 : 0.26);
       survivor.freeze = at + 0.25;
       for (const other of visible) {
         const burst = other.pair.burst;
@@ -509,6 +630,13 @@ export function playBattle({
       plantStart ??= at;
       if (at - plantStart >= 3) {
         plantedAt = at;
+        throws.push(
+          [at + 3, true, "flash", site, target],
+          [at + 7, true, "he", site, target],
+          [at + 12, false, "molotov", site, target],
+          [at + 16, true, "smoke", site, target],
+        );
+        throws.sort((a, b) => a[0] - b[0]);
         carrier.p.roundRewards += 300;
         emit(at, "bomb", "Bomb planted at " + target + " by " + carrier.p.nickname, {
           actorId: carrier.id,
@@ -715,7 +843,18 @@ export function playBattle({
       if (at < b.shoulder?.end) face(b, b.watch, at);
       else if (at < b.evade?.until) face(b, b.evade.watch, at);
       else if (known && at - known.at < 2.5) face(b, known.pos, at);
-      else if (distance(before, b.pos) > 0.1) {
+      else if (b.leg && at >= (b.checkAt ?? 0) && b.p.gameSense > 55) {
+        b.checkAt = at + 1.25;
+        const ahead = walk(b.path, Math.min(b.path.length, b.offset + 28));
+        const yaw = Math.atan2(ahead.y - b.pos.y, ahead.x - b.pos.x) + (b.leftCheck ? 0.65 : -0.65);
+        b.leftCheck = !b.leftCheck;
+        const corner = nearestLane(map, {
+          ...b.pos,
+          x: b.pos.x + Math.cos(yaw) * 0.04,
+          y: b.pos.y + Math.sin(yaw) * 0.04,
+        });
+        face(b, clearLine(map, b.pos, corner) ? corner : ahead, at);
+      } else if (distance(before, b.pos) > 0.1) {
         const next = walk(b.path, Math.min(b.path.length, b.offset + 7));
         face(b, next, at);
       } else face(b, plantedAt ? site : b.watch, at);

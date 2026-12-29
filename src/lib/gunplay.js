@@ -70,7 +70,8 @@ export function acquisition(bot, edge, at) {
     0.405 -
       0.0025 * t.reaction +
       (bot.leg?.pace > bot.speed * 0.58 ? 0.125 : 0) +
-      (bot.gun.id === "AWP" ? 0.065 : 0) -
+      (bot.gun.id === "AWP" ? (bot.leg?.pace > 0.4 * bot.speed ? 0.21 : 0.035) : 0) -
+      (at < bot.transferUntil && bot.gun.chain ? 0.11 * t.movement : 0) -
       0.11 * edge +
       random() * 0.06 +
       Math.max(0, (bot.blindUntil ?? 0) - at) * 0.42,
@@ -128,17 +129,17 @@ export function volley({ map, t, ct, burst, at, skills, actions, impact }) {
       g.next = Math.max(at + 0.01, g.reload);
       continue;
     }
-    if (when - g.last > 0.27) g.chain = 0;
+    if (when - g.last > (when < bot.transferUntil ? 0.49 : 0.27)) g.chain = 0;
     const gap = distance(t.pos, ct.pos);
     const moving =
-      (when - burst.from < 0.38 && burst.moving.includes(bot.id)) ||
+      (when - burst.from < (0.5 - 0.22 * bot.traits?.movement || 0.38) && burst.moving.includes(bot.id)) ||
       (bot.lift?.kind === "jump" && when < bot.lift.end);
     const part = hitPart(map, bot, target, gap, skills[firing.indexOf(bot)], when, moving);
     g.rounds--;
     g.chain++;
     g.last = when;
     g.next = when + g.interval;
-    const limit = gap < 38 ? 10 : gap < 78 ? 6 : 3;
+    const limit = gap < 38 ? 10 : gap < 78 ? 6 : gap > 94 && bot.p.gameSense > 78 ? 1 : 3;
     if (g.chain >= limit || g.id === "DEAGLE") g.next += 0.23 + random() * 0.12;
     const shot = {
       kind: "shot",
