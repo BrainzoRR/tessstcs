@@ -2176,7 +2176,7 @@ function resolveDuelEvent({
       phase, range, initiative, alive: getAlivePlayers(team).length,
       flash: initiative ? flashSupport : null,
       form: consistencyRoll(player) * (player.mapForm ?? 1),
-      tactics: (team.side==="T" ? edge : -edge)*.45 + (player.mentalEdge ?? 0) + tacticalPenalty[key] + (team.side === "CT" && phase !== "retake" ? 0.17 : 0)
+      tactics: (team.side==="T" ? edge : -edge)*.45 + (player.mentalEdge ?? 0) + tacticalPenalty[key]
         + (leader ? 0.08 : 0) + hotStreakBonus(player) * 2,
     });
   }
@@ -2598,7 +2598,7 @@ function simulateRoundInternal(teamAStateInput, teamBStateInput, mapName, econom
     },
     duel({t,ct,at,edge,angle,phase,site,range,nearby,lastDeath}) {
       elapsed=at;
-      const first=random()<clamp((phase==="retake"?.42:.5)+edge*.42,.10,.9);
+      const first = random() < clamp(0.5 + edge * 0.36, 0.1, 0.9);
       const attacker=first?t.p:ct.p, defender=first?ct.p:t.p;
       const attackerTeamKey=first?tKey:ctKey,defenderTeamKey=first?ctKey:tKey;
       const attacking=teamStates[attackerTeamKey],defending=teamStates[defenderTeamKey];

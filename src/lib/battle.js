@@ -175,7 +175,7 @@ export function playBattle({ map, teams, lanes, target, probe, fake, timing, emi
     if (gap <= 40 || !bot.facing) return true;
     const known = bot.memory.get(enemy.id);
     const bearing = Math.atan2(enemy.pos.y - bot.pos.y, enemy.pos.x - bot.pos.x);
-    return Math.cos(bearing - bot.facing.yaw) > 0.18 || (known && at - known.at < 2);
+    return Math.cos(bearing - bot.facing.yaw) > 0.18 || Boolean(known && at - known.at < 2);
   }
 
   for (let at = 0; at <= 155; at += step) {
@@ -236,8 +236,8 @@ export function playBattle({ map, teams, lanes, target, probe, fake, timing, emi
         }
         pair.edge =
           (Number(seenT) - Number(seenCT)) * 0.08 + readiness(map, t, ct, at) - readiness(map, ct, t, at);
-        observe(map, ct, t, cts, at, Boolean(seenCT), !plantedAt && !dropped && carrier === t);
-        observe(map, t, ct, ts, at, Boolean(seenT), false);
+        observe(map, ct, t, cts, at, seenCT, !plantedAt && !dropped && carrier === t);
+        observe(map, t, ct, ts, at, seenT, false);
       }
       t.engaged = ct.engaged = true;
       visible.push({ pair, gap });
@@ -281,17 +281,22 @@ export function playBattle({ map, teams, lanes, target, probe, fake, timing, emi
       const supportCount = (squad, bot) =>
         squad.filter((o) => alive(o) && o !== bot && near(o.pos, bot.pos, 46)).length;
       const spacing = Math.max(-1, Math.min(1, supportCount(ts, t) - supportCount(cts, ct)));
-      const trade = lastDeath && at - lastDeath.elapsed < 4 && lastDeath.killerId === t.id;
+      // Both sides can swing on a teammate's death. A previously held angle
+      // is no longer a surprise once the shooter has given it away.
+      const recent = lastDeath && at - lastDeath.elapsed < 4;
+      const trade = recent ? Number(lastDeath.killerId === t.id) - Number(lastDeath.killerId === ct.id) : 0;
       // A coordinated retake can clear a held angle with a flash. A player
       // actively defusing or rotating alone gets no such initiative.
       const clearing = plantedAt && !defusing && nearbyKit(ct, cts);
       const anchored =
         !plantedAt && ct.stage === "deploy" && !ct.rotation && (!ct.leg || ct.leg.pace < 0.5 * ct.speed);
       const holding = !plantedAt && (anchored || ct.stage === "peek" || ct.lane === label.site);
+      const guarding = plantedAt && !t.leg && near(t.pos, site, 72) && canSee(map, t.pos, site, clouds);
       const response =
-        (trade ? 0.13 : 0) +
-        (clearing ? 0.16 : anchored ? 0.26 : 0) +
-        (holding ? setupEdge * (lastDeath ? 0.55 : 1) : 0);
+        trade * 0.13 +
+        (clearing ? 0.06 : anchored && !trade ? 0.08 : 0) -
+        (guarding ? 0.14 : 0) +
+        (holding && !trade ? setupEdge * (lastDeath ? 0.25 : 0.8) : 0);
       const nearby = (p) => {
         const bot = bots.find((b) => b.p === p);
         const enemy = bot.ct ? t : ct;

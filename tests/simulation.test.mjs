@@ -568,6 +568,7 @@ test("close visible opponents stop for combat and every frag has an unobstructed
     const {summary:s}=runRound("contact-replay-"+i,roundInputs(),map);
     const {tracks}=buildMovement(JSON.parse(JSON.stringify(s)));
     const areas=s.timeline.filter(e=>e.pos && e.until);
+    for (const burst of s.bursts) assert.ok(Number.isFinite(burst.edge), "duel readiness must survive JSON save and restore");
     for (const e of areas) {
       assert.ok(e.until>e.elapsed && e.radius>0);
       const actor=tracks.find(t=>t.id===e.actorId);
