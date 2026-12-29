@@ -34,13 +34,13 @@ export function droppedArms(map, bots, catalog, refresh, emit, actions) {
   const floor = [],
     pickups = [];
   function drop(b, at) {
-    const g = b.gun;
+    const g = b.primary??b.gun;
     if (catalog[g.id].type === "pistol") return;
     floor.push({ pos: b.pos, from: b.id, at, gun: { ...g, reload: 0, chain: 0 }, owner: b.team });
     actions.push({ kind: "drop", at, id: b.id, pos: b.pos, weapon: g.id, index: floor.length - 1 });
   }
   function seek(b, at, allowHunt) {
-    if (at < b.nextLoot || b.pos.under) return;
+    if (b.primary || at < b.nextLoot || b.pos.under) return;
     b.nextLoot = at + 1;
     const here = catalog[b.gun.id];
     for (const item of floor) {

@@ -1,5 +1,6 @@
 import { useState, useMemo } from "react";
-import { styles, calls, maps, traits, combineCalls } from "../lib/playbook.js";
+import { MAP_ZONES } from "../lib/contacts.js";
+import { archetype, styles, calls, maps, traits, combineCalls } from "../lib/playbook.js";
 import { RADAR_ASSETS } from "../lib/radarData.js";
 
 const labels = {
@@ -62,6 +63,7 @@ export function PlayerStyle({ player, onChange, ru }) {
         />
       </div>
       <small className="col-span-2 text-muted">
+        <b>{archetype(player)} · </b>
         {ru
           ? "Авто выбирает стиль по роли, реакцию по Aim и Game Sense. Стиль влияет на риск, без прибавки к OVR."
           : "Auto uses role for style and Aim and Game Sense for reaction. Style changes risk without increasing OVR."}
@@ -72,7 +74,8 @@ export function PlayerStyle({ player, onChange, ru }) {
 
 export function TacticalDesk({ team, update, ru }) {
   const [map, setMap] = useState("all");
-  const captain = team.players.find((p) => p.isCaptain) ?? team.players.find((p) => p.role === "IGL") ?? team.players[0];
+  const captain =
+    team.players.find((p) => p.isCaptain) ?? team.players.find((p) => p.role === "IGL") ?? team.players[0];
   if (!captain) return null;
   const state = { players: team.players, team, side: "T" };
   const selected = map === "all" ? "Mirage" : map;
@@ -106,6 +109,55 @@ export function TacticalDesk({ team, update, ru }) {
           ))}
         </select>
       </div>
+      {map !== "all" && (
+        <section className="grid gap-2">
+          <small>
+            {ru
+              ? "Стартовые позиции · Т выходит на подход к точке, CT держит позицию. Авто отдаёт выбор тренеру."
+              : "Starting positions · T stages on the approach, CT holds the angle. Auto delegates to coach."}
+          </small>
+          {team.players.map((p) => (
+            <div key={p.id} className="grid grid-cols-3 items-center gap-2">
+              <b className="truncate">{p.nickname}</b>
+              {["T", "CT"].map((side) => (
+                <select
+                  key={side}
+                  aria-label={p.nickname + " " + map + " " + side}
+                  className={field}
+                  value={p.positions?.[map]?.[side] ?? ""}
+                  onChange={(e) => {
+                    const value = e.target.value;
+                    update((t) => ({
+                      ...t,
+                      players: t.players.map((q) =>
+                        q.id !== p.id
+                          ? q
+                          : {
+                              ...q,
+                              positions: { ...q.positions, [map]: { ...q.positions?.[map], [side]: value } },
+                            },
+                      ),
+                    }));
+                  }}
+                >
+                  <option value="">
+                    {side} · {title("auto", ru)}
+                  </option>
+                  {Object.entries(MAP_ZONES[map]).map(([lane, zones]) => (
+                    <optgroup key={lane} label={lane}>
+                      {[lane, ...zones].map((z) => (
+                        <option key={z} value={z === lane ? lane : lane + "/" + z}>
+                          {side} · {z === lane ? lane : lane + " / " + z}
+                        </option>
+                      ))}
+                    </optgroup>
+                  ))}
+                </select>
+              ))}
+            </div>
+          ))}
+        </section>
+      )}
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
         {[team.coach, captain].map((p, i) => (
           <label key={i} className="grid gap-2 text-sm">
@@ -249,10 +301,16 @@ export function MovementChart({ entries, mapFilter, ru }) {
               const y = path[i + 1] % 256;
               const last = i === path.length - 2;
               return (
-                <circle key={i} cx={x * 2} cy={y * 2} r={last || i === 0 ? 6 : 4}
+                <circle
+                  key={i}
+                  cx={x * 2}
+                  cy={y * 2}
+                  r={last || i === 0 ? 6 : 4}
                   fill={i === 0 ? "#0a1422" : color}
-                  fillOpacity={0.45 + 0.55 * (i + 2) / path.length}
-                  stroke={last ? "white" : color} strokeWidth={last || i === 0 ? 2 : 1}>
+                  fillOpacity={0.45 + (0.55 * (i + 2)) / path.length}
+                  stroke={last ? "white" : color}
+                  strokeWidth={last || i === 0 ? 2 : 1}
+                >
                   <title>{(i / 2) * 5}s</title>
                 </circle>
               );

@@ -3,21 +3,48 @@ import { distance, point, nearestLane, clearLine, route, walk } from "./navigati
 import { canSee } from "./movement.js";
 import { calloutAt } from "./contacts.js";
 
-// The index is local to one map recording. Coordinates use the full overview.
+import Mirage from "./demo-data/Mirage.json" with { type: "json" };
+import Dust from "./demo-data/Dust.json" with { type: "json" };
+import Anubis from "./demo-data/Anubis.json" with { type: "json" };
+import Ancient from "./demo-data/Ancient.json" with { type: "json" };
+import Nuke from "./demo-data/Nuke.json" with { type: "json" };
+import Inferno from "./demo-data/Inferno.json" with { type: "json" };
+import Overpass from "./demo-data/Overpass.json" with { type: "json" };
+const additions = { Mirage, Dust, Anubis, Ancient, Nuke, Inferno, Overpass };
+const indexByMap = new Map();
+const snapped = new WeakMap();
+// Append-only ordering preserves v4 references into the first recording.
 export const demos = records;
 const catalog = new Map();
 export function library(map) {
   if (!catalog.has(map))
     catalog.set(
       map,
-      (records[map]?.throws ?? []).map(
-        ([grenade, side, lower, x, y, u, v, flight, time, round, tick, ...arc], index) => {
-          const level = lower ? "lower" : "upper";
-          const start = point([x, y], level),
-            end = point([u, v], level);
-          return { grenade, ct: side === 3, start, end, flight, time, round, tick, index, arc };
-        },
-      ),
+      [records[map], ...(additions[map] ?? [])]
+        .filter(Boolean)
+        .flatMap((record) =>
+          (record.throws ?? JSON.parse(record.paths)).map(
+            ([grenade, side, lower, x, y, u, v, flight, time, round, tick, ...arc], index) => {
+              const level = lower ? "lower" : "upper";
+              const start = point([x, y], level),
+                end = point([u, v], level);
+              return {
+                grenade,
+                ct: side === 3,
+                start,
+                end,
+                flight,
+                time,
+                round,
+                tick,
+                index,
+                arc,
+                source: record.source,
+              };
+            },
+          ),
+        )
+        .map((l, index) => ({ ...l, index })),
     );
   return catalog.get(map);
 }
@@ -34,25 +61,65 @@ export function trace(map, e) {
   }
   return points.concat(e.pos);
 }
-export function selectThrow(map, squad, ct, grenade, goal, at) {
+// End-point buckets cap the cost of matching larger libraries. Search
+// adjacent bins too, then apply exact floor, release and landing checks.
+function candidates(map, ct, type, goal) {
+  if (!indexByMap.has(map)) {
+    const bins = new Map();
+    for (const l of library(map)) {
+      const key = [l.ct, l.grenade, l.end.level, Math.floor(l.end.x * 8), Math.floor(l.end.y * 8)].join("/");
+      if (!bins.has(key)) bins.set(key, []);
+      bins.get(key).push(l);
+    }
+    indexByMap.set(map, bins);
+  }
+  const lines = [],
+    x = Math.floor(goal.x * 8),
+    y = Math.floor(goal.y * 8);
+  for (let i = x - 1; i <= x + 1; i++)
+    for (let j = y - 1; j <= y + 1; j++) {
+      const bin = indexByMap.get(map).get([ct, type, goal.level, i, j].join("/"));
+      if (bin) lines.push(...bin);
+    }
+  return lines;
+}
+export function selectThrow(map, squad, ct, grenade, goal, at, previous) {
+  if (!squad.length) return;
   const type = grenade === "incendiary" ? "molotov" : grenade;
   let best,
     score = Infinity;
-  for (const line of library(map)) {
+  for (const line of candidates(map, ct, type, goal)) {
     if (line.ct !== ct || line.grenade !== type || line.end.level !== goal.level) continue;
     const offset = distance(goal, line.end);
     if (offset > (type === "flash" ? 62 : 48)) continue;
     for (const actor of squad) {
       const reach = distance(actor.pos, line.start);
       if (reach > 26 || actor.pos.under || actor.pos.level !== line.start.level) continue;
+      const linked =
+        previous &&
+        previous.line.source === line.source &&
+        previous.line.round === line.round &&
+        previous.line.index !== line.index &&
+        at - previous.at <= 5 &&
+        Math.abs(line.time - previous.line.time - (at - previous.at)) <= 1.5;
       const cost =
-        reach * 1.6 + offset + Math.min(16, Math.abs(at - line.time) * 0.3) - actor.p.utility * 0.3;
+        (linked ? -32 : 0) -
+        (actor.traits?.profile === "Facilitator" ? 4 : 0) +
+        reach * 1.6 +
+        offset +
+        Math.min(16, Math.abs(at - line.time) * 0.3) -
+        actor.p.utility * 0.3;
       if (cost >= score) continue;
-      const start = nearestLane(map, line.start);
-      if (distance(start, line.start) > 11 || !clearLine(map, actor.pos, start)) continue;
-      const pos = nearestLane(map, line.end);
-      if (distance(pos, line.end) > 16) continue;
-      best = { actor, pos, lineup: line.index, flight: line.flight };
+      let path = snapped.get(line);
+      if (!path) {
+        const start = nearestLane(map, line.start),
+          pos = nearestLane(map, line.end);
+        path = { start, pos, valid: distance(start, line.start) <= 11 && distance(pos, line.end) <= 16 };
+        snapped.set(line, path);
+      }
+      if (!path.valid || !clearLine(map, actor.pos, path.start)) continue;
+      const pos = path.pos;
+      best = { actor, pos, lineup: line.index, flight: line.flight, linked: !!linked };
       score = cost;
     }
   }
