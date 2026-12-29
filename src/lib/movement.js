@@ -1,5 +1,15 @@
-import { clearLine, distance, location, mapLayout, nearestLane, point, route, spawn, walk } from "./navigation.js";
-import { availableAngles } from "./contacts.js";
+import {
+  clearLine,
+  distance,
+  location,
+  mapLayout,
+  nearestLane,
+  point,
+  route,
+  spawn,
+  walk,
+} from "./navigation.js";
+
 import { random } from "./simulationRandom.js";
 
 export const step = 0.25;
@@ -7,7 +17,7 @@ export const isFire = (e) => e.grenade === "incendiary" || e.grenade === "moloto
 
 export function covered(a, b, smoke) {
   const p = smoke.pos;
-  if (a.level !== p.level) return false;
+  if (a.level !== p.level || (!!a.under === !!b.under && !!a.under !== !!p.under)) return false;
   const dx = b.x - a.x,
     dy = b.y - a.y;
   const t = Math.min(1, Math.max(0, ((p.x - a.x) * dx + (p.y - a.y) * dy) / (dx * dx + dy * dy || 1)));
@@ -16,35 +26,6 @@ export function covered(a, b, smoke) {
 
 export function canSee(map, a, b, clouds) {
   return a.level === b.level && !clouds.some((e) => covered(a, b, e)) && clearLine(map, a, b);
-}
-
-// Only labels come from the region catalogue. Combat and the radar use
-// the actual intersection of the two paths, including the floor.
-const labels = new Map();
-export function sightline(map, t, ct, at, planted, target) {
-  let best,
-    score = Infinity;
-  for (const site of ["Mid", "A", "B"]) {
-    for (const angle of availableAngles(map, site, at, planted)) {
-      if (!labels.has(angle))
-        labels.set(angle, {
-          T: location(map, angle.T, site, "label"),
-          CT: location(map, angle.CT, site, "label"),
-        });
-      const pair = labels.get(angle);
-      const cost =
-        distance(t, pair.T) +
-        distance(ct, pair.CT) +
-        (t.level === pair.T.level ? 0 : 500) +
-        (ct.level === pair.CT.level ? 0 : 500) +
-        (planted && site !== target ? 100 : 0);
-      if (cost < score) {
-        best = { site, angle };
-        score = cost;
-      }
-    }
-  }
-  return best;
 }
 
 function offset(map, p, r, angle) {
@@ -90,6 +71,10 @@ export function formation(map, teams, lanes, target, opening, executeAt, probe) 
             : rank * 1.5 - 2;
       bots.push({
         id: p.id,
+        rank,
+        memory: new Map(),
+        radio: [],
+        looks: [],
         p,
         side: state.side,
         team,
@@ -113,7 +98,9 @@ export function formation(map, teams, lanes, target, opening, executeAt, probe) 
   // A single pair contests the opening lane. This is an order to peek,
   // never a guaranteed frag. Other players may intercept them on the way.
   for (const ct of [true, false]) {
-    const candidates = bots.filter((b) => b.ct === ct && b.lane === probe);
+    // A defender probes his own lane independently of the T call.
+    const lane = ct ? (random() < 0.58 ? "Mid" : random() < 0.5 ? "A" : "B") : probe;
+    const candidates = bots.filter((b) => b.ct === ct && b.lane === lane);
     const weight = (b) =>
       (b.p.missedPicks >= 2 ? 0.35 : 1) *
       (b.p.role === "Entry Fragger" && !ct ? 2 : 1) *
@@ -122,7 +109,7 @@ export function formation(map, teams, lanes, target, opening, executeAt, probe) 
     const lead = candidates.find((b) => (roll -= weight(b)) < 0);
     if (!lead) continue;
     lead.peek = Math.max(8, opening - 5);
-    lead.probe = point(layout[probe][ct ? 0 : 1]);
+    lead.probe = nearestLane(map, point(layout[lane][ct ? 0 : 1]));
   }
   return { bots, site };
 }
@@ -165,6 +152,7 @@ export function advance(map, b, at, fire, enemies) {
   for (const e of fire) {
     if (
       pos.level === e.pos.level &&
+      !!pos.under === !!e.pos.under &&
       distance(pos, e.pos) < e.radius &&
       distance(pos, e.pos) <= distance(b.pos, e.pos)
     ) {
@@ -174,6 +162,7 @@ export function advance(map, b, at, fire, enemies) {
   }
   if (!b.leg) {
     b.leg = {
+      stage: b.stage,
       from: at,
       until: at,
       start: b.path.nodes[0],
@@ -186,6 +175,7 @@ export function advance(map, b, at, fire, enemies) {
   b.leg.until = at + step;
   b.pos = pos;
   b.offset = next;
+  if (next >= b.path.length) b.leg = null;
 }
 
 export function maneuver(map, b, at, stage, destination, pace, roam) {
@@ -198,7 +188,7 @@ export function maneuver(map, b, at, stage, destination, pace, roam) {
     const pos = offset(map, destination, radius, random() * 2 * Math.PI);
     if (route(map, b.pos, pos).length < 62) {
       b.stage = "";
-      order(map, b, stage, pos, b.ct ? 0.33 : 0.39);
+      order(map, b, stage, pos, b.defaultPace ?? 0.35);
     }
   }
 }
@@ -223,6 +213,7 @@ export function buildMovement(round) {
         number: tracks.length + 1,
         death,
         legs,
+        looks: round.looks?.[p.id] ?? [],
         start: spawn(round.mapName, side, slot),
       });
     }

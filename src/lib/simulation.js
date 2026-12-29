@@ -139,48 +139,7 @@ export const MAP_CONFIGS = {
   },
 };
 
-export const MAP_ZONES = {
-  Mirage: {
-    A: ["A ramp", "palace", "ticket", "jungle", "A site"],
-    B: ["apartments", "bench", "market", "van", "B site"],
-    Mid: ["top mid", "window", "connector", "catwalk"],
-  },
-  Inferno: {
-    A: ["short", "library", "pit", "site"],
-    B: ["banana", "coffins", "new box", "dark", "site"],
-    Mid: ["mid", "arch", "boiler", "lane"],
-  },
-  Nuke: {
-    A: ["outside", "mini", "hut", "heaven", "site"],
-    B: ["ramp", "fork", "decon", "site"],
-    Mid: ["outside", "garage", "secret", "lobby"],
-  },
-  Overpass: {
-    A: ["long", "bathrooms", "truck", "site"],
-    B: ["monster", "short", "pillar", "site"],
-    Mid: ["connector", "fountain", "party", "short"],
-  },
-  Dust: {
-    A: ["long", "catwalk", "A site", "short"],
-    B: ["tunnels", "window", "B site", "door"],
-    Mid: ["mid", "xbox", "lower tunnels", "top mid"],
-  },
-  Ancient: {
-    A: ["A main", "donut", "temple", "site"],
-    B: ["cave", "lane", "back site", "ramp", "site"],
-    Mid: ["mid", "donut", "red room", "boost"],
-  },
-  Anubis: {
-    A: ["A main", "heaven", "bridge", "site"],
-    B: ["canal", "pillar", "site", "bridge"],
-    Mid: ["mid", "connector", "water", "top mid"],
-  },
-  Cache: {
-    A: ["A main", "squeaky", "highway", "quad", "site"],
-    B: ["B halls", "checkers", "toxic", "site"],
-    Mid: ["mid", "vents", "z-connector", "highway"],
-  },
-};
+export { MAP_ZONES } from "./contacts.js";
 
 function oppositeSite(site) {
   return site === "A" ? "B" : "A";
@@ -1603,6 +1562,8 @@ export function createMatchFromSetup(teamAInput, teamBInput, settings = {}) {
     format: settings.format ?? "BO3",
     speed: settings.speed,
     streamMinutes: settings.streamMinutes ?? 10,
+    streamPalette: settings.streamPalette ?? "classic",
+    streamIntro: settings.streamIntro !== false,
     showDetailedLogs: Boolean(settings.showDetailedLogs),
     tournament,
     veto,
@@ -2195,7 +2156,7 @@ function resolveDuelEvent({
   defenderTeamKey,
   teamStates,
   phase,
-  angle, seeds, nearby, range,
+  angle, seeds, nearby, range, edge,
   site,
   logs,
   elapsed,
@@ -2215,7 +2176,7 @@ function resolveDuelEvent({
       phase, range, initiative, alive: getAlivePlayers(team).length,
       flash: initiative ? flashSupport : null,
       form: consistencyRoll(player) * (player.mapForm ?? 1),
-      tactics: (player.mentalEdge ?? 0) + tacticalPenalty[key] + (team.side === "CT" && phase !== "retake" ? 0.13 : 0)
+      tactics: (team.side==="T" ? edge : -edge)*.45 + (player.mentalEdge ?? 0) + tacticalPenalty[key]
         + (leader ? 0.08 : 0) + hotStreakBonus(player) * 2,
     });
   }
@@ -2278,7 +2239,7 @@ function resolveDuelEvent({
     }
   }
 
-  const traded = lastDeath?.killerId === loser.id && lastDeath.angle === angle &&
+  const traded = lastDeath?.killerId === loser.id &&
     lastDeath.killerPositionSeed === seeds[loserTeam.side] &&
     elapsed - lastDeath.elapsed <= 5;
   if (traded) roundFlags[lastDeath.victimId].traded = true;
@@ -2306,6 +2267,8 @@ function resolveDuelEvent({
         openingKill: !firstKillTaken,
         range,
         killerZone,
+        killerSite: winnerTeam.side==="T" ? angle.tSite : angle.ctSite,
+        victimSite: loserTeam.side==="T" ? angle.tSite : angle.ctSite,
         killerPositionSeed,
         victimPositionSeed,
         lurkKill: phase === "lurk" && winner.role === "Lurker",
@@ -2621,7 +2584,7 @@ function simulateRoundInternal(teamAStateInput, teamBStateInput, mapName, econom
     return timeline.at(-1);
   };
   const battle=playBattle({
-    map:mapName,teams:teamStates,lanes,target:plantSite,probe,timing,emit,consume:consumeUtility,
+    map:mapName,teams:teamStates,lanes,target:plantSite,probe,fake:strategy.id==="fake"?strategy.site:null,timing,emit,consume:consumeUtility,
     damage(event,player,at) {
       const thrower=[...teamStates[tKey].players,...teamStates[ctKey].players].find(p=>p.id===event.actorId);
       if (teamStates[tKey].players.includes(thrower)===teamStates[tKey].players.includes(player)) return;
@@ -2631,11 +2594,11 @@ function simulateRoundInternal(teamAStateInput, teamBStateInput, mapName, econom
       thrower.stats.damage+=damage;
       roundFlags[thrower.id].damage+=damage;
       roundFlags[player.id].damager=thrower;
-      emit(at,"damage",thrower.nickname+" burns "+player.nickname,{actorId:thrower.id,victimId:player.id,damage});
+      emit(at,"damage",thrower.nickname+" burns "+player.nickname,{actorId:thrower.id,victimId:player.id,damage,fireDamage:true});
     },
-    duel({t,ct,at,angle,phase,site,range,nearby,lastDeath}) {
+    duel({t,ct,at,edge,angle,phase,site,range,nearby,lastDeath}) {
       elapsed=at;
-      const first=random()<(phase==="retake" ? .42 : .6);
+      const first = random() < clamp(0.5 + edge * 0.36, 0.1, 0.9);
       const attacker=first?t.p:ct.p, defender=first?ct.p:t.p;
       const attackerTeamKey=first?tKey:ctKey,defenderTeamKey=first?ctKey:tKey;
       const attacking=teamStates[attackerTeamKey],defending=teamStates[defenderTeamKey];
@@ -2651,7 +2614,7 @@ function simulateRoundInternal(teamAStateInput, teamBStateInput, mapName, econom
       }
       const death=resolveDuelEvent({
         attacker,defender,attackerTeamKey,defenderTeamKey,teamStates,phase,range,angle,
-        seeds:{T:t.pos,CT:ct.pos},nearby,site,logs,elapsed,roundFlags,
+        seeds:{T:t.pos,CT:ct.pos},edge,nearby,site,logs,elapsed,roundFlags,
         firstKillTaken:Boolean(lastDeath),flashSupport,lastDeath,tacticalPenalty,timeline,
       });
       maybeClutch(tKey,ctKey);
@@ -2810,7 +2773,7 @@ function simulateRoundInternal(teamAStateInput, teamBStateInput, mapName, econom
           : null,
       highlight,
       strategy: strategy.label,
-      lanes, executeAt, orders, bursts, possession,
+      lanes, executeAt, orders, bursts, possession, looks:battle.looks,
     },
   };
 }

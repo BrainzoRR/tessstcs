@@ -1,19 +1,25 @@
 import { useEffect, useRef } from "react";
-import { positionAt } from "../lib/movement.js";
-import { streamTime } from "../lib/stream.js";
+import { positionAt, canSee } from "../lib/movement.js";
+import { spreadNumbers, streamTime } from "../lib/stream.js";
 
-const tint = { CT: "#74d4ff", T: "#ffbf55" };
+export const palettes = {
+  classic: { CT: "#74d4ff", T: "#ffbf55" },
+  mint: { CT: "#62ebc9", T: "#ff907b" },
+  violet: { CT: "#b8a2ff", T: "#cef572" },
+};
 
 // Keep animation local to the radar so ten moving dots do not cause the
 // entire match UI to render on every frame. Both floors use the same clock.
 export function Observer({ motion, view, frame, level }) {
   const ref = useRef(null);
-  const { movement, round, plan, started } = motion;
+  const { movement, round, plan, started, palette: tint = palettes.classic } = motion;
   useEffect(() => {
     if (!frame.width || !frame.height) return;
     const canvas = ref.current;
     const ctx = canvas.getContext("2d");
-    const scale = Math.min(window.devicePixelRatio * 1.5, 3);
+    const display = canvas.ownerDocument.defaultView;
+    if (!display) return;
+    const scale = Math.min(display.devicePixelRatio * 1.5, 3);
     canvas.width = frame.width * scale;
     canvas.height = frame.height * scale;
     ctx.scale(scale, scale);
@@ -33,7 +39,7 @@ export function Observer({ motion, view, frame, level }) {
       }
     };
     const areas = round.timeline.filter((e) => e.pos?.level === level && e.until > e.elapsed);
-    const bursts = round.bursts.filter((b) => b.a.level === level);
+    const bursts = (round.bursts ?? []).filter((b) => b.a.level === level);
     const impacts = round.timeline
       .filter((e) => e.kind === "flash" || e.grenade === "he")
       .map((e) => {
@@ -131,9 +137,41 @@ export function Observer({ motion, view, frame, level }) {
         );
         ctx.globalAlpha = 1;
       }
+      const live = tracks
+        .filter((t) => time < t.death)
+        .map((t) => ({ t, p: positionAt(t, time) }))
+        .filter((row) => row.p.level === level)
+        .map(({ t, p }) => ({ t, p, x: x(p), y: y(p) }));
+      const labels = spreadNumbers(live, r, frame.width, frame.height);
+      const clouds = areas.filter((e) => e.kind === "smoke" && e.elapsed <= time && time < e.until);
+      for (const { p, t, x: cx, y: cy } of labels) {
+        const look = t.looks.findLast((o) => o.at <= time);
+        if (!look) continue;
+        const length = (4.4 * r * view.width) / frame.width;
+        const glow = ctx.createRadialGradient(cx, cy, 0, cx, cy, 4.4 * r);
+        glow.addColorStop(0, tint[t.side] + "94");
+        glow.addColorStop(1, tint[t.side] + "09");
+        ctx.beginPath();
+        ctx.moveTo(cx, cy);
+        for (let angle = -4; angle <= 4; angle++) {
+          const a = look.yaw + angle * 0.125;
+          const q = { ...p };
+          let end = p;
+          for (let index = 1; index <= 6; index++) {
+            q.x = p.x + ((length * index) / 6) * Math.cos(a);
+            q.y = p.y + ((length * index) / 6) * Math.sin(a);
+            if (!canSee(round.mapName, p, q, clouds)) break;
+            end = { ...q };
+          }
+          ctx.lineTo(x(end), y(end));
+        }
+        ctx.closePath();
+        ctx.fillStyle = glow;
+        ctx.fill();
+      }
       const firing = new Map();
       for (const burst of bursts) {
-        if (time < burst.from || time > burst.until) continue;
+        if (time < burst.from || time >= burst.until) continue;
         const { a, b } = burst;
         firing.set(burst.t, b);
         firing.set(burst.ct, a);
@@ -153,25 +191,30 @@ export function Observer({ motion, view, frame, level }) {
         ctx.textAlign = "center";
         ctx.fillText("C4", x(pos), y(pos) + r * 0.3);
       }
-      for (const t of tracks) {
-        if (time >= t.death) continue;
-        const p = positionAt(t, time);
-        if (p.level !== level) continue;
-        const cx = x(p),
-          cy = y(p),
-          color = tint[t.side];
+      for (const { t, p, dx: cx, dy: cy } of labels) {
+        const color = tint[t.side];
         const contact = firing.get(t.id);
-        const aim = contact ?? positionAt(t, Math.min(t.death, time + 0.25));
-        const moving = Math.abs(x(aim) - cx) + Math.abs(y(aim) - cy) > 0.1;
-        if (moving) {
+        const yaw = contact
+          ? Math.atan2(y(contact) - y(p), x(contact) - x(p))
+          : t.looks.findLast((o) => o.at <= time)?.yaw;
+        if (Math.hypot(cx - x(p), cy - y(p)) > r * 0.6) {
+          ctx.strokeStyle = color;
+          ctx.lineWidth = 1.5;
+          ctx.beginPath();
+          ctx.moveTo(x(p), y(p));
+          ctx.lineTo(cx, cy);
+          ctx.stroke();
+          circle(x(p), y(p), 2.6, color, "#08121d", 1);
+        }
+        if (Number.isFinite(yaw)) {
           ctx.save();
           ctx.translate(cx, cy);
-          ctx.rotate(Math.atan2(y(aim) - cy, x(aim) - cx));
+          ctx.rotate(yaw);
           ctx.fillStyle = color;
           ctx.beginPath();
-          ctx.moveTo(r * 1.96, 0);
-          ctx.lineTo(r, -r * 0.52);
-          ctx.lineTo(r, r * 0.52);
+          ctx.moveTo(r * 1.82, 0);
+          ctx.lineTo(r, -r * 0.42);
+          ctx.lineTo(r, r * 0.42);
           ctx.fill();
           ctx.restore();
         }
@@ -180,6 +223,12 @@ export function Observer({ motion, view, frame, level }) {
           circle(cx, cy, r * (1.43 + 0.4 * pulse), "#ff7f242e", "#ffb23c", 2);
         }
         circle(cx, cy, r, color, contact ? "white" : "#050a10", contact ? 2.8 : 1.6);
+        if (p.under) {
+          ctx.save();
+          ctx.setLineDash([2, 2]);
+          circle(cx, cy, r * 1.25, "transparent", "#fff", 1.3);
+          ctx.restore();
+        }
         ctx.fillStyle = "#08121d";
         ctx.textAlign = "center";
         ctx.textBaseline = "middle";
@@ -198,7 +247,9 @@ export function Observer({ motion, view, frame, level }) {
           (e) => (e.defuseStarted || e.defuseAttempt || e.defuseCancelled) && e.elapsed <= time,
         );
         const defuse = action && !action.defuseCancelled ? action : null;
-        const fraction = defuse ? (time - defuse.elapsed) / defuse.defuseDuration : (time - plant.elapsed + 3) / 3;
+        const fraction = defuse
+          ? (time - defuse.elapsed) / defuse.defuseDuration
+          : (time - plant.elapsed + 3) / 3;
         if (fraction >= 0 && fraction <= 1) {
           ctx.strokeStyle = defuse ? tint.CT : "#ff5159";
           ctx.lineWidth = 4;
@@ -207,11 +258,11 @@ export function Observer({ motion, view, frame, level }) {
           ctx.stroke();
         }
       }
-      request = requestAnimationFrame(draw);
+      request = display.requestAnimationFrame(draw);
     };
     draw();
-    return () => cancelAnimationFrame(request);
-  }, [movement, round, plan, started, frame, level, view.left, view.top, view.width, view.height]);
+    return () => display.cancelAnimationFrame(request);
+  }, [movement, round, plan, started, tint, frame, level, view.left, view.top, view.width, view.height]);
   return <canvas className="cast-motion" ref={ref} aria-hidden="true" />;
 }
 
@@ -222,10 +273,12 @@ export function MapBreak({ match, ru }) {
   return (
     <div className="cast-break">
       <small>
-        {match.tournament.name} &nbsp; / &nbsp; {match.format} &nbsp; · &nbsp; {ru ? "Итоги карты" : "Map results"}
+        {match.tournament.name} &nbsp; / &nbsp; {match.format} &nbsp; · &nbsp;{" "}
+        {ru ? "Итоги карты" : "Map results"}
       </small>
       <h2>
-        {match.teamA.tag} &nbsp; {match.seriesScore.teamA} – {match.seriesScore.teamB} &nbsp; {match.teamB.tag}
+        {match.teamA.tag} &nbsp; {match.seriesScore.teamA} – {match.seriesScore.teamB} &nbsp;{" "}
+        {match.teamB.tag}
       </h2>
       <div>
         {completed.map((m) => (
@@ -264,7 +317,66 @@ export function MapBreak({ match, ru }) {
       <strong>
         {next ? (ru ? "Далее · " : "Next · ") + next.mapName : ru ? "Серия завершена" : "Series complete"}
       </strong>
+      {match.results?.mvp && (
+        <b className="cast-star">
+          ★ MVP &nbsp; {match.results.mvp.nickname} · {match.results.mvp.rating?.toFixed(2)} RTG
+        </b>
+      )}
       <i />
+    </div>
+  );
+}
+
+export function BroadcastIntro({ match, round, ru, sides }) {
+  if (round.timeoutCalled)
+    return (
+      <div className="cast-intro cast-pause" data-side={sides[round.timeoutCalled]}>
+        <small>
+          {match.tournament.name} / {round.mapName}
+        </small>
+        <strong>{ru ? "Тактическая пауза" : "Tactical timeout"}</strong>
+        <b>
+          {match[round.timeoutCalled].name} · {match[round.timeoutCalled].coach.nickname}
+        </b>
+      </div>
+    );
+  return (
+    <div className="cast-intro">
+      <small>
+        {match.tournament.name} &nbsp; / &nbsp; {match.tournament.stage} &nbsp; / &nbsp; {match.format}
+      </small>
+      <strong>{round.mapName === "Dust" ? "Dust II" : round.mapName}</strong>
+      <div className="cast-lineups">
+        {["teamA", "teamB"].map((key) => (
+          <section key={key} data-side={sides[key]}>
+            <h3>
+              {match[key].name} <span>{sides[key]}</span>
+            </h3>
+            {match[key].players.map((p, i) => (
+              <div key={p.id} style={{ animationDelay: i * 85 + "ms" }}>
+                <b>{i + (key === "teamA" ? 1 : 6)}</b>
+                {p.nickname}
+                <small>{p.role}</small>
+              </div>
+            ))}
+          </section>
+        ))}
+      </div>
+      <div className="cast-picks">
+        {match.veto.steps.map((pick, i) => (
+          <div
+            key={pick.id}
+            data-ban={pick.action === "ban"}
+            data-current={pick.map === round.mapName}
+            style={{ animationDelay: 400 + i * 160 + "ms" }}
+          >
+            <small>
+              {pick.teamTag} {pick.action}
+            </small>
+            <b>{pick.map === "Dust" ? "Dust II" : pick.map}</b>
+          </div>
+        ))}
+      </div>
     </div>
   );
 }

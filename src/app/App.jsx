@@ -1,4 +1,7 @@
 "use client";
+import { createPortal } from "react-dom";
+import { roundStats } from "../lib/roundStats.js";
+import { clearLine, location } from "../lib/navigation.js";
 import { Component, createContext, useContext, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from "react";
 import {
   AlertTriangle,
@@ -75,9 +78,9 @@ import {
   buildHistoryEntry,
   buildResultsData,
 } from "@/lib/simulation";
-import { Observer, MapBreak } from "./Observer";
+import { Observer, MapBreak, BroadcastIntro, palettes } from "./Observer";
 import { buildMovement } from "../lib/movement.js";
-import { streamTime, streamPlan, streamState } from "../lib/stream.js";
+import { streamTime, streamPlan, streamState, duelCamera } from "../lib/stream.js";
 import { RADAR_ASSETS } from "../lib/radarData.js";
 import { spawnInRadarRegion, buildRadarMarkers, getRadarViewBox, normalizeRadarLookupKey, resolveRadarZoneLabel, resolveRadarPosition, isRadarPointInRegion } from "../lib/radar.js";
 import { createArchiveSync, restorePendingHistory, OUTBOX_KEY } from "../lib/archiveSync.js";
@@ -233,7 +236,7 @@ function defaultSetup(teams) {
     teamBId: teams[1]?.id ?? teams[0]?.id ?? "",
     format: "BO3",
     speed: "live",
-    streamMinutes: 10, singleMap: "", reserveFor: "",
+    streamMinutes: 10, streamPalette:"classic", streamIntro:true, singleMap: "", reserveFor: "",
     showDetailedLogs: true,
     tournamentName: "Custom Event",
     stage: "Group Stage",
@@ -268,6 +271,8 @@ function sanitizeMatchSetup(setup, teams) {
     teamBId,
     format: MATCH_FORMATS.includes(setup.format) ? setup.format : base.format,
     streamMinutes: [5,10,15,20].includes(setup.streamMinutes) ? setup.streamMinutes : 10,
+    streamIntro: setup.streamIntro!==false,
+    streamPalette: ["mint","violet"].includes(setup.streamPalette)?setup.streamPalette:"classic",
     singleMap: [...MAP_POOL,"Overpass"].includes(setup.singleMap) ? setup.singleMap : "",
     reserveFor: MAP_POOL.includes(setup.reserveFor) ? setup.reserveFor : "",
     speed: SPEED_OPTIONS.some((option) => option.id === setup.speed) ? setup.speed : base.speed,
@@ -1053,7 +1058,8 @@ function App() {
       const liveRoundDuration =
         scaledPreset.preRollMs + playbackFrames.length * frameDelay + scaledPreset.postRollMs;
       const completed = nextMatch.maps[currentMatch.currentMapIndex].finished ? nextMatch : null;
-      const plan = liveLayoutMode==="stream" ? streamPlan(playbackSummary, currentMatch.streamMinutes ?? 10, Boolean(completed)) : null;
+      const intro=currentMatch.streamIntro===false ? 0 : playbackSummary.roundNumber===1 ? 5400 : playbackSummary.timeoutCalled ? 2400 : 0;
+      const plan = liveLayoutMode==="stream" ? streamPlan(playbackSummary, currentMatch.streamMinutes ?? 10, Boolean(completed),intro) : null;
       const commitDelay = plan?.duration ?? Math.max(speed, liveRoundDuration);
 
       startProgressTimer(commitDelay);
@@ -1143,6 +1149,7 @@ function App() {
   const archiveOverview = useMemo(() => buildArchiveOverview(state.matchHistory), [state.matchHistory]);
   const statsViewModel = useMemo(
     () => ({
+      overview: buildArchiveOverview(statsEntries),
       players: aggregatePlayerStats(statsEntries),
       teams: aggregateTeamStats(statsEntries),
       maps: aggregateMapStats(statsEntries),
@@ -1408,10 +1415,10 @@ function App() {
                 filters={historyFilters}
                 onFiltersChange={setHistoryFilters}
                 options={archiveOptions}
-                overview={archiveOverview}
+                overview={statsViewModel.overview}
                 stats={statsViewModel}
                 onSelectPlayer={setSelectedPlayerKey}
-                matchHistory={state.matchHistory}
+                matchHistory={statsEntries}
                 teams={state.teams}
               />
             )}
@@ -2964,6 +2971,18 @@ function MatchSetupView({ teams, setup, mobile = false, onSetupChange, onStartVe
                 {[5,10,15,20].map(n=><option key={n} value={n}>{n} {ru?"мин":"min"}</option>)}
               </select>
             </label>
+            <div className="flex items-center gap-4 flex-wrap">
+              <label className="grid gap-1 text-sm text-muted">{ru?"Цвета эфира":"Broadcast colours"}
+                <select className="rounded-xl border border-border bg-card p-2 text-text"
+                  value={setup.streamPalette??"classic"} onChange={e=>onSetupChange({...setup,streamPalette:e.target.value})}>
+                  <option value="classic">{ru?"Голубой и золотой":"Blue & gold"}</option>
+                  <option value="mint">{ru?"Мята и коралл":"Mint & coral"}</option>
+                  <option value="violet">{ru?"Сиреневый и лайм":"Violet & lime"}</option>
+                </select>
+              </label>
+              <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={setup.streamIntro!==false}
+                onChange={e=>onSetupChange({...setup,streamIntro:e.target.checked})}/>{ru?"Заставки карт и пауз":"Map & timeout intros"}</label>
+            </div>
             <label className="block text-sm text-muted">
               {setup.format==="BO1" ? (ru?"Карта":"Map") : (ru?"Пул карт":"Map pool")}
               <select className="mt-2 block w-full rounded-xl border border-border bg-card p-2 text-text"
@@ -3457,7 +3476,7 @@ function LiveMatchView({
     .map((entry) => ({
       ...entry,
       weaponLabel: entry.weaponLabel ?? "UTIL",
-      zoneLabel: resolveRadarZoneLabel(activeMap.mapName, entry.zone, entry.site),
+      zoneLabel: resolveRadarZoneLabel(activeMap.mapName, entry.zone, entry.victimSite ?? entry.site),
     }))
     .reverse();
   const feedEntries = playbackSummary
@@ -4271,7 +4290,43 @@ function OverlayLiveMatchView({
   );
 }
 
-function StreamMatchView({
+// OBS Window Capture can use a separate same-origin clean output. Both
+// windows share one clock, simulation and archive queue via a React portal.
+function StreamMatchView(props) {
+  const [output,setOutput]=useState(null);
+  const [blocked,setBlocked]=useState(false);
+  const [zoom,setZoom]=useState(true);
+  useEffect(()=>{
+    if(!output)return;
+    const closed=()=>setOutput(null);
+    output.addEventListener("pagehide",closed);
+    return ()=>{
+      output.removeEventListener("pagehide",closed);
+      if(!output.closed)output.close();
+    };
+  },[output]);
+  function toggleOutput(){
+    if(output){setOutput(null);return;}
+    const popup=window.open("","_blank","popup,width=1280,height=720");
+    setBlocked(!popup);
+    if(!popup)return;
+    popup.document.title="CS2 Match Desk · OBS";
+    popup.document.documentElement.lang=document.documentElement.lang;
+    for(const style of document.querySelectorAll('link[rel="stylesheet"],style')){
+      popup.document.head.append(style.cloneNode(true));
+    }
+    popup.document.body.style.margin="0";
+    popup.document.body.style.background="#070d15";
+    setOutput(popup);
+  }
+  return <>
+    <StreamFeed {...props} zoom={zoom} toggleZoom={()=>setZoom(!zoom)} output={output} blocked={blocked} toggleOutput={toggleOutput}/>
+    {output && !output.closed && createPortal(<StreamFeed {...props} cleanOutput zoom={zoom}/>,output.document.body)}
+  </>;
+}
+
+function StreamFeed({
+  cleanOutput=false,zoom,toggleZoom,output,blocked,toggleOutput,
   match, activeMap, latestRound, teamAPlayers, teamBPlayers, visibleEvents, playing,
   layoutMode, onLayoutModeChange, presentationMode, onPresentationModeChange,
   killFeedEntries, playbackRate, onPlaybackRateChange, soundDesignEnabled, onSoundDesignChange,
@@ -4279,9 +4334,10 @@ function StreamMatchView({
 }) {
   const { language } = useI18n();
   const ru = language === "ru";
-  const [clean, setClean] = useState(false);
+  const [clean, setClean] = useState(cleanOutput);
   const [expanded, setExpanded] = useState(false);
   useEffect(() => {
+    if(cleanOutput)return;
     const keyboard = (event) => {
       if (event.repeat || event.altKey || event.metaKey || event.ctrlKey) return;
       if (event.code === "Escape") {
@@ -4296,10 +4352,13 @@ function StreamMatchView({
 
   const plan = playback?.plan;
   const movement = useMemo(()=>plan ? buildMovement(latestRound) : null,[plan,latestRound]);
-  const motion = movement && { movement, round:latestRound, plan, started:playback.started };
+
   const ms = plan ? progress*plan.duration : 0;
   const elapsed = plan ? streamTime(plan,ms) : 0;
   const replay = plan?.decisive && ms>=plan.replayStart && ms<plan.replayEnd;
+  const palette=palettes[match.streamPalette]??palettes.classic;
+  const motion = movement && { movement, round:latestRound, palette, plan, started:playback.started,
+    focus: replay && zoom ? plan.decisive : null };
   const intermission = playback?.completed && plan && ms>=plan.replayEnd;
   const replayEvents = replay ? latestRound.timeline.filter(e=>e.elapsed<=elapsed) : null;
   const inCombat=plan && latestRound.bursts?.find(b=>elapsed>=b.from && elapsed<=b.until);
@@ -4347,23 +4406,31 @@ function StreamMatchView({
     : activeAreas.some(e=>e.kind==="smoke") && visibleEvents.at(-1)?.kind==="smoke" ? (ru?"Дым · ":"Smoke · ")+visibleEvents.at(-1).zone
     : state.strategy ?? (plan ? (ru?"Выход со спавна":"Deployment") : (ru?"Закупка":"Freeze time"));
   const assets = RADAR_ASSETS[activeMap.mapName];
-  const level = inCombat && assets.lower ? inCombat.a.level
+  const level = replay && assets.lower ? plan.decisive.victimPositionSeed.level : inCombat && assets.lower ? inCombat.a.level
     : bomb && assets.lower ? (bomb === "B" ? "lower" : "upper")
     : displayedMarkers.at(-1)?.level ?? "upper";
+  const ninja = winner && latestRound.reason==="defuse" && teams.find(team=>team.side==="T").alive>=2;
+  const highlight = winner && (mvp?.kills===5 ? "ACE" : ninja ? "NINJA DEFUSE" : latestRound.clutch ?
+    "CLUTCH  ·  1v"+latestRound.clutch.size : winner.alive===5 ? "FLAWLESS" : null);
   const levels = assets.lower ? [level, level === "lower" ? "upper" : "lower"] : ["upper"];
   return (
-    <section className="cast" data-clean={clean} aria-label="Stream">
+    <section className="cast" style={{"--ct-tone":palette.CT,"--t-tone":palette.T}} data-clean={clean} aria-label="Stream">
       {!clean && <div className="cast-tools">
         <LayoutModeSwitch compact layoutMode={layoutMode} onChange={onLayoutModeChange} />
         <PresentationModeSwitch mode={presentationMode} onChange={onPresentationModeChange} />
         {plan ? <small>≈ {match.streamMinutes ?? 10} {ru?"мин / карта":"min / map"}</small>
           : <PlaybackSpeedSwitch compact value={playbackRate} onChange={onPlaybackRateChange} />}
         <SoundDesignSwitch enabled={soundDesignEnabled} onToggle={onSoundDesignChange} />
+        <button className="cast-output" type="button" aria-pressed={zoom} onClick={toggleZoom}>{ru?"Зум":"Zoom"} {zoom?"✓":"–"}</button>
+        <button className="cast-output" type="button" aria-pressed={!!output} onClick={toggleOutput}>
+          {output?(ru?"Закрыть OBS":"Close OBS"):(ru?"Окно OBS":"OBS window")}
+        </button>
+        {blocked && <small role="alert">{ru?"Разрешите всплывающие окна":"Allow pop-ups"}</small>}
         <button type="button" className="cast-clean" onClick={() => setClean(true)}>
           <Maximize size={15} />{ru ? "Чистый эфир" : "Clean feed"} · F
         </button>
       </div>}
-      {clean && <button type="button" className="cast-exit" onClick={() => setClean(false)}>
+      {clean && !cleanOutput && <button type="button" className="cast-exit" onClick={() => setClean(false)}>
         {ru ? "Управление" : "Controls"} · Esc
       </button>}
       <header className="cast-board">
@@ -4411,11 +4478,12 @@ function StreamMatchView({
             </div>
             {winner && plan && !replay && !intermission && <div className="cast-win" data-side={winner.side}>
               <small>{reason} · {score.teamA} – {score.teamB}</small>
+              {highlight && <b className="cast-medal">{highlight}</b>}
               <strong>{winner.team.tag} {ru?"берут раунд":"win the round"}</strong>
-              <div>★ {mvp.nickname} &nbsp; {mvp.kills===5?"ACE":mvp.kills+"K"} · {mvp.damage} DMG</div>
+              <div>★ {mvp.nickname} &nbsp; {mvp.kills+"K"} · {mvp.damage} DMG</div>
               {!playback.completed && ![12,24].includes(round) && !(round>24 && round%3===0) && <small>{ru?"Цена закупки":"Buy cost"} &nbsp; {a.team.tag} {formatMoney(a.economy.nextBuy.teamA)} &nbsp; / &nbsp; {b.team.tag} {formatMoney(b.economy.nextBuy.teamB)}</small>}
             </div>}
-            {replay && <div className="cast-replay">↺ &nbsp; {ru?"Повтор":"Replay"}</div>}
+            {replay && <div className="cast-replay">↺ &nbsp; {ru?"Повтор":"Replay"} · {plan.decisive.killerNickname}</div>}
             {!clean && <button type="button" aria-label="Expand radar" onClick={() => setExpanded(true)}><Maximize size={16} /></button>}
           </div>
           <div className="cast-status" data-side={winner?.side} data-bomb={Boolean(bomb)}>
@@ -4443,6 +4511,7 @@ function StreamMatchView({
           </div>
         ))}
       </footer>
+      {plan?.intro>0 && ms<plan.intro && <BroadcastIntro match={match} round={latestRound} ru={ru} sides={sides} />}
       {intermission && <MapBreak match={playback.completed} ru={ru} />}
       {expanded && <RadarExpandedModal motion={motion} mapName={activeMap.mapName} markers={displayedMarkers}
         latestMarker={latestRadarMarker} sideLookup={sides} onClose={() => setExpanded(false)} />}
@@ -5656,7 +5725,8 @@ function RadarImageStage({
 }) {
   const areaRef = useRef(null);
   const viewBox = getRadarViewBox(mapName, level);
-  const bomb = bombSite && spawnInRadarRegion(resolveRadarPosition(mapName, "site", bombSite), "plant", mapName);
+  const bomb = bombSite && location(mapName,"site",bombSite,"plant");
+  const camera = motion?.focus?.victimPositionSeed?.level===level && !compact ? duelCamera(motion.focus, viewBox):null;
   const [imageFrame, setImageFrame] = useState({ left: 0, top: 0, width: 0, height: 0 });
 
   useLayoutEffect(() => {
@@ -5685,13 +5755,14 @@ function RadarImageStage({
     };
 
     syncFrame();
-    const observer = new ResizeObserver(syncFrame);
+    const display=areaNode.ownerDocument.defaultView;
+    const observer = new display.ResizeObserver(syncFrame);
     observer.observe(areaNode);
-    window.addEventListener("resize", syncFrame);
+    display.addEventListener("resize", syncFrame);
 
     return () => {
       observer.disconnect();
-      window.removeEventListener("resize", syncFrame);
+      display.removeEventListener("resize", syncFrame);
     };
   }, [compact, expanded, markers.length, viewBox.height, viewBox.width]);
 
@@ -5704,6 +5775,8 @@ function RadarImageStage({
           top: imageFrame.top,
           width: imageFrame.width,
           height: imageFrame.height,
+          transition: "transform 400ms ease-out",
+          ...camera,
         }}
       >
         <img
@@ -5729,12 +5802,12 @@ function RadarImageStage({
             viewBox={viewBox}
           />
         ))}
-        {bomb?.positioned && bomb.level === level && <div className="cast-bomb" style={{
+        {bomb && bomb.level === level && <div className="cast-bomb" style={{
           left: ((bomb.x - viewBox.left) / viewBox.width) * 100 + "%",
           top: ((bomb.y - viewBox.top) / viewBox.height) * 100 + "%",
         }}><Bomb size={14} />{bombSite}</div>}
         {motion && <Observer motion={motion} view={viewBox} frame={imageFrame} level={level} />}
-        {!motion && markers.filter((m) => m.recent && m.origin && m.positioned).map((m) => (
+        {!motion && markers.filter((m) => m.recent && m.spatial && m.origin && m.positioned && clearLine(mapName,m.origin,m)).map((m) => (
           <svg key={m.id} className="cast-path" aria-hidden="true"
             viewBox={[viewBox.left, viewBox.top, viewBox.width, viewBox.height].join(" ")}>
             <line x1={m.origin.x} y1={m.origin.y} x2={m.displayX} y2={m.displayY} />
@@ -5924,8 +5997,8 @@ function RadarDeathMarker({ marker, victimSide, compact = false, expanded = fals
   if (rawNormalizedX < 0 || rawNormalizedX > 1 || rawNormalizedY < 0 || rawNormalizedY > 1) {
     return null;
   }
-  const normalizedX = clamp(rawNormalizedX, 0.02, 0.98);
-  const normalizedY = clamp(rawNormalizedY, 0.02, 0.98);
+  const normalizedX = marker.spatial ? rawNormalizedX : clamp(rawNormalizedX, 0.02, 0.98);
+  const normalizedY = marker.spatial ? rawNormalizedY : clamp(rawNormalizedY, 0.02, 0.98);
 
   return (
     <div
@@ -5968,8 +6041,8 @@ function RadarHeatmapMarker({ cluster, compact = false, expanded = false, imageF
   if (rawNormalizedX < 0 || rawNormalizedX > 1 || rawNormalizedY < 0 || rawNormalizedY > 1) {
     return null;
   }
-  const normalizedX = clamp(rawNormalizedX, 0.02, 0.98);
-  const normalizedY = clamp(rawNormalizedY, 0.02, 0.98);
+  const normalizedX = marker.spatial ? rawNormalizedX : clamp(rawNormalizedX, 0.02, 0.98);
+  const normalizedY = marker.spatial ? rawNormalizedY : clamp(rawNormalizedY, 0.02, 0.98);
   const size = expanded ? clamp(18 + cluster.count * 5, 18, 54) : compact ? clamp(12 + cluster.count * 4, 12, 32) : clamp(16 + cluster.count * 4, 16, 42);
   const tone =
     cluster.side === "CT"
@@ -6545,7 +6618,22 @@ function StatsDataTable({ columns, rows, rowKey, onRowClick, sortBy, sortDir, on
   );
 }
 
+function RatingTrend({ row }) {
+  const values=row.scores.map(s=>s.rating);
+  const low=Math.min(.85,...values),high=Math.max(1.15,...values);
+  const y=v=>3+(high-v)*26/(high-low);
+  const x=i=>4+i*124/Math.max(1,values.length-1);
+  const color=row.delta>=0?"#62deba":"#ff8b89";
+  return <svg role="img" aria-label={row.nickname+" · "+values.join(" / ")} viewBox="0 0 132 32" width="132" height="32">
+    <path d={`M0 ${y(1)}h132`} stroke="#435565" strokeDasharray="3 4"/>
+    <polyline fill="none" stroke={color} strokeWidth="2" points={values.map((v,i)=>x(i)+","+y(v)).join(" ")} />
+    {row.scores.map((s,i)=><circle key={i} cx={x(i)} cy={y(s.rating)} r="2.7" fill={color}><title>{s.date} · {s.rating}</title></circle>)}
+  </svg>
+}
+
 function StatsView({ filters, onFiltersChange, options, overview, stats, mobile = false, onSelectPlayer, matchHistory = [], teams = [] }) {
+  const { language } = useI18n();
+  const ru=language==="ru";
   const [tab, setTab] = useState("players");
   const [compareOpen, setCompareOpen] = useState(false);
   const [roleFilter, setRoleFilter] = useState("all");
@@ -6561,7 +6649,11 @@ function StatsView({ filters, onFiltersChange, options, overview, stats, mobile 
     { id: "maps", label: "Maps" },
     { id: "tournaments", label: "Tournaments" },
     { id: "clutches", label: "Clutches" },
-    { id: "openings", label: "Openings" },
+    { id: "openings", label: ru?"Первые дуэли":"Openings" },
+    { id: "positions", label: ru?"Позиции":"Positions" },
+    { id: "utility", label: ru?"Гранаты и размены":"Utility & trades" },
+    { id: "duels", label: ru?"Личные встречи":"Head to head" },
+    { id: "form", label: ru?"Форма":"Form" },
   ];
 
   const playersColumns = [
@@ -6729,104 +6821,17 @@ function StatsView({ filters, onFiltersChange, options, overview, stats, mobile 
     { key: "topMvp", label: "Final MVP", render: (row) => row.hasFinal && row.topMvp !== "-" ? `${row.topMvp}${row.topMvpRating != null ? ` (${row.topMvpRating})` : ""}` : "—" },
   ];
 
-  // Clutch database — extract all clutches from matchHistory
-  const clutchData = useMemo(() => {
-    const clutches = [];
-    const playerAgg = new Map();
-    (matchHistory ?? []).forEach((entry) => {
-      if (entry.includedInStats === false || !entry.data) return;
-      (entry.data.maps ?? []).forEach((map) => {
-        (map.rounds ?? []).forEach((round) => {
-          if (round.clutch) {
-            const c = round.clutch;
-            const clutchEntry = {
-              nickname: c.nickname,
-              size: c.size,
-              teamKey: c.teamKey,
-              mapName: map.mapName,
-              matchDate: entry.matchDate,
-              teams: entry.teams,
-              tournament: entry.tournamentName,
-              won: true,
-            };
-            clutches.push(clutchEntry);
-            const key = c.nickname.toLowerCase();
-            if (!playerAgg.has(key)) {
-              playerAgg.set(key, { nickname: c.nickname, won: 0, lost: 0, bySize: {} });
-            }
-            const agg = playerAgg.get(key);
-            agg.won++;
-            agg.bySize[c.size] = (agg.bySize[c.size] || 0) + 1;
-          }
-        });
-      });
-    });
-    // Also count clutch attempts (lost) from player stats
-    (matchHistory ?? []).forEach((entry) => {
-      if (entry.includedInStats === false || !entry.data) return;
-      (entry.data.players ?? []).forEach((p) => {
-        const key = p.nickname.toLowerCase();
-        if (!playerAgg.has(key)) return;
-        const agg = playerAgg.get(key);
-        const attempts = p.clutchAttempts ?? 0;
-        const won = p.clutchesWon ?? 0;
-        const lost = attempts - won;
-        agg.lost = Math.max(agg.lost, lost);
-      });
-    });
-    const playerSummary = [...playerAgg.values()].map((p) => ({
-      ...p,
-      total: p.won + p.lost,
-      winRate: p.won + p.lost > 0 ? Math.round((p.won / (p.won + p.lost)) * 100) : 0,
-    })).sort((a, b) => b.won - a.won || b.winRate - a.winRate);
-    return { clutches, playerSummary };
-  }, [matchHistory]);
-
-  // Opening duel tracker — extract first kills from timeline events
-  const openingData = useMemo(() => {
-    const openings = [];
-    const playerAgg = new Map();
-    (matchHistory ?? []).forEach((entry) => {
-      if (entry.includedInStats === false || !entry.data) return;
-      (entry.data.maps ?? []).forEach((map) => {
-        (map.rounds ?? []).forEach((round) => {
-          const timeline = round.timeline ?? [];
-          const firstKill = timeline.find((e) => e.meta?.openingKill === true);
-          if (firstKill && firstKill.meta) {
-            const m = firstKill.meta;
-            const openingEntry = {
-              killerNickname: m.killerNickname,
-              victimNickname: m.victimNickname,
-              killerTeamKey: m.killerTeamKey,
-              victimTeamKey: m.victimTeamKey,
-              mapName: map.mapName,
-              matchDate: entry.matchDate,
-              teams: entry.teams,
-              zone: m.zone,
-              site: m.site,
-              weapon: m.weaponLabel,
-              headshot: m.headshot,
-            };
-            openings.push(openingEntry);
-            const key = m.killerNickname.toLowerCase();
-            if (!playerAgg.has(key)) {
-              playerAgg.set(key, { nickname: m.killerNickname, kills: 0, byMap: {}, bySide: { CT: 0, T: 0 } });
-            }
-            const agg = playerAgg.get(key);
-            agg.kills++;
-            agg.byMap[map.mapName] = (agg.byMap[map.mapName] || 0) + 1;
-          }
-        });
-      });
-    });
-    const playerSummary = [...playerAgg.values()].map((p => ({
-      ...p,
-      bestMap: Object.entries(p.byMap).sort((a, b) => b[1] - a[1])[0]?.[0] ?? "—",
-      bestMapKills: Object.entries(p.byMap).sort((a, b) => b[1] - a[1])[0]?.[1] ?? 0,
-    }))).sort((a, b) => b.kills - a.kills);
-    return { openings, playerSummary };
-  }, [matchHistory]);
-
+  const selectedYear=options.years.find(y=>filters.from===y+"-01-01" && filters.to===y+"-12-31");
+  const breakdown = useMemo(()=>roundStats(matchHistory,filters.map),[matchHistory,filters.map]);
+  const numeric=(key,label,render)=>({key,label,align:"right",render});
+  const playerName={key:"nickname",label:ru?"Игрок":"Player"};
+  const notes={
+    openings:ru?"Конверсия — доля выигранных раундов после первого фрага игрока.":"Conversion is the share of rounds won after the player took the opening kill.",
+    utility:ru?"Урон от HE и огня. Высота — фраги с преимуществом более 64 игровых единиц по модели карты.":"Damage from HE and fire. High ground counts kills from over 64 simulated units above the victim.",
+    positions:ru?"Фраги по позиции стрелка, смерти по позиции жертвы. В старых матчах зоны приблизительные.":"Kills use the shooter's position and deaths the victim's. Older matches use approximate zones.",
+    duels:ru?"Счёт в порядке команд слева направо. Фильтр карты ограничивает счёт по картам.":"Scores follow team order. The map filter applies to the map score.",
+    form:filters.map==="all"?(ru?"Рейтинг за период взвешен по раундам. График показывает до 10 последних серий.":"Round-weighted series rating for this period. Trend covers the last ten series."):(ru?"Для рейтинга серий выберите все карты.":"Choose all maps to view series ratings."),
+  };
   const clutchesColumns = [
     { key: "nickname", label: "Player" },
     { key: "won", label: "Won", align: "right" },
@@ -6839,19 +6844,17 @@ function StatsView({ filters, onFiltersChange, options, overview, stats, mobile 
     }},
   ];
 
-  const openingsColumns = [
-    { key: "nickname", label: "Player" },
-    { key: "kills", label: "Opening Kills", align: "right" },
-    { key: "bestMap", label: "Best Map", align: "right", render: (row) => `${row.bestMap} (${row.bestMapKills})` },
-  ];
+  const openingsColumns = [playerName, numeric("kills","Opening K"),numeric("deaths","Opening D"),
+    numeric("success",ru?"Победы":"Win %",row=>row.success+"%"),
+    numeric("conversion",ru?"Конверсия":"Conversion",row=>row.conversion===null?"—":row.conversion+"%"),
+    numeric("bestMap",ru?"Фраги на карте":"Best map",row=>row.bestMapKills?row.bestMap+" · "+row.bestMapKills:"—")];
 
   const rowsByTab = {
     players: filteredSortedPlayers,
     teams: stats.teams,
     maps: stats.maps,
     tournaments: stats.tournaments,
-    clutches: clutchData.playerSummary,
-    openings: openingData.playerSummary,
+    ...breakdown,
   };
 
   const columnsByTab = {
@@ -6861,6 +6864,10 @@ function StatsView({ filters, onFiltersChange, options, overview, stats, mobile 
     tournaments: tournamentsColumns,
     clutches: clutchesColumns,
     openings: openingsColumns,
+    utility:[playerName,numeric("rounds","R"),numeric("smokes",ru?"Дым":"Smokes"),numeric("fire",ru?"Огонь":"Fire"),numeric("flashes","Flash"),numeric("flashAssists","FA"),numeric("utilityDamage","UD"),numeric("traded",ru?"Размены":"Trades"),numeric("high",ru?"Высота":"High ground")],
+    positions:[{key:"map",label:ru?"Карта":"Map"},{key:"zone",label:ru?"Позиция":"Position"},numeric("kills","K"),numeric("deaths","D"),numeric("firstDeaths",ru?"Первые смерти":"Opening deaths")],
+    duels:[{key:"name",label:ru?"Команды":"Teams"},numeric("meetings",ru?"Встречи":"Meetings"),numeric("left",ru?"Серии":"Series",r=>r.left+" – "+r.right),numeric("leftMaps",ru?"Карты":"Maps",r=>r.leftMaps+" – "+r.rightMaps)],
+    form:[playerName,numeric("series",ru?"Серии":"Series"),numeric("rounds",ru?"Раунды":"Rounds"),numeric("rating","RTG",r=>r.rating.toFixed(2)),{key:"scores",label:ru?"Динамика":"Trend",render:r=><RatingTrend row={r}/>},numeric("last",ru?"Последняя":"Last",r=>r.last.toFixed(2)),numeric("delta","Δ",r=>(r.delta>0?"+":"")+r.delta.toFixed(2))],
   };
 
   return (
@@ -6876,6 +6883,13 @@ function StatsView({ filters, onFiltersChange, options, overview, stats, mobile 
         </div>
         <div className="mt-4">
           <ArchiveFilters filters={filters} onChange={setFilter} options={options} mobile={mobile} />
+          <div className="mt-3 flex flex-wrap items-center gap-2 text-sm text-muted">
+            <span>{ru?"Рейтинг за год":"Yearly ranking"}</span>
+            {["",...options.years].map(y=><button type="button" key={y} aria-pressed={y?selectedYear===y:!filters.from&&!filters.to}
+              className="rounded-lg border border-border px-3 py-1 aria-pressed:border-accent aria-pressed:text-accent"
+              onClick={()=>onFiltersChange(f=>({...f,from:y?y+"-01-01":"",to:y?y+"-12-31":""}))}>
+              {y||(ru?"Всё время":"All time")}</button>)}
+          </div>
         </div>
       </Panel>
       {/* Player Ratings — from team rosters, not match history */}
@@ -6999,10 +7013,12 @@ function StatsView({ filters, onFiltersChange, options, overview, stats, mobile 
           </div>
         }
       >
+        {notes[tab] && <p className="mb-4 text-sm text-muted">{notes[tab]}</p>}
+        {rowsByTab[tab]?.length===0 && <p className="my-4 text-center text-muted">{ru?"Нет данных по выбранным фильтрам":"No data for these filters"}</p>}
         <StatsDataTable
           columns={columnsByTab[tab]}
           rows={rowsByTab[tab]}
-          rowKey={tab === "players" ? "key" : tab === "maps" ? "mapName" : tab === "clutches" || tab === "openings" ? "nickname" : "name"}
+          rowKey={tab === "players" ? "key" : tab === "maps" ? "mapName" : ["clutches","openings","utility","form"].includes(tab) ? "nickname" : ["positions","duels"].includes(tab)?"key":"name"}
           onRowClick={tab === "players" && onSelectPlayer ? (row) => onSelectPlayer(row.key) : undefined}
           sortBy={tab === "players" ? sortBy : undefined}
           sortDir={tab === "players" ? sortDir : undefined}
@@ -7016,13 +7032,13 @@ function StatsView({ filters, onFiltersChange, options, overview, stats, mobile 
         <button
           type="button"
           onClick={() => {
-            const rows = tab === "players" ? stats.players : tab === "teams" ? stats.teams : tab === "maps" ? stats.maps : stats.tournaments;
+            const rows = rowsByTab[tab];
             if (!rows || rows.length === 0) return;
             const headers = Object.keys(rows[0]).filter((k) => typeof rows[0][k] !== "object" && rows[0][k] !== undefined);
             const csv = [headers.join(","), ...rows.map((r) => headers.map((h) => {
               const v = r[h];
               if (v == null) return "";
-              if (typeof v === "string" && v.includes(",")) return `"${v}"`;
+              if (typeof v === "string") return `"${v.replaceAll('"','""')}"`;
               return v;
             }).join(","))].join("\n");
             const blob = new Blob([csv], { type: "text/csv" });
