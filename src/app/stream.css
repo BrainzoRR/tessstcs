@@ -283,3 +283,37 @@
 .arena-trophy {display:grid;justify-items:center;align-content:center;gap:12px;color:var(--accent);background:radial-gradient(ellipse at center,#f8b3461a,transparent 70%)}
 .arena-trophy small {letter-spacing:.14em;text-transform:uppercase}
 .arena-trophy strong {font-weight:750;font-size:1.75rem}
+
+.decision-review {
+  display:grid;
+  gap:10px;
+  padding:15px;
+  border:1px solid #284158;
+  background:#0b1521;
+  border-radius:12px;
+}
+.decision-review header b { flex:1 0 auto; }
+.decision-review small b { margin-right:10px; }
+.decision-list { display:grid; gap:4px; }
+.review .decision-list button {
+  display:grid;
+  grid-template-columns:68px minmax(100px,18%) 1fr;
+  align-items:center;
+  text-align:left;
+  gap:8px;
+  border-color:transparent;
+  background:#111f2e;
+}
+.review .decision-list button:hover,.review .decision-list button[aria-pressed=true] {
+  border-color:#589ab3;
+  background:#173346;
+}
+.decision-list time {font-variant-numeric:tabular-nums;color:#a6bad1;}
+.decision-list strong {color:#81d5ff;overflow:hidden;text-overflow:ellipsis;}
+.decision-list [data-side="T"] strong {color:#ffcb78;}
+.decision-review footer {display:flex;align-items:center;justify-content:space-between;gap:12px;text-align:center;}
+@media (max-width:600px){
+  .review .decision-list button {grid-template-columns:64px 1fr;}
+  .decision-list span {grid-column:1/-1;}
+  .decision-review footer small {display:none;}
+}

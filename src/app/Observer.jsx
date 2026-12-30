@@ -1,3 +1,4 @@
+import { readLabel } from "./DecisionReview";
 import { heightCue } from "../lib/navigation.js";
 import { cover, withClassicTerrain } from "../lib/terrain.js";
 import { activeSmoke, trace } from "../lib/lineups.js";
@@ -519,6 +520,9 @@ export function BroadcastIntro({ match, round, ru, sides }) {
                   {100 - round.plans[key].share}%
                 </span>
               </p>
+            )}
+            {round.plans?.[key]?.read && (
+              <p className="cast-tactics"><span>{readLabel(round.plans[key].read, ru)}</span></p>
             )}
             {match[key].players.map((p, i) => (
               <div key={p.id} style={{ animationDelay: i * 85 + "ms" }}>

@@ -25,8 +25,10 @@ self.onmessage = async ({ data }) => {
         self.postMessage({ maps: replay.maps.map(({ mapName, rounds }) => ({ mapName, rounds })) });
         return;
       }
-      if (version !== ENGINE) throw Error("version");
-      const result = simulateEntireMatch(startMatch(createMatchFromSetup(teamA, teamB, settings))).results;
+      if (version !== ENGINE && version !== "6.0.0") throw Error("version");
+      const setup = createMatchFromSetup(teamA, teamB, settings);
+      setup.record.version = version;
+      const result = simulateEntireMatch(startMatch(setup)).results;
       if (fingerprint(result) !== fingerprint(data.results)) throw Error("mismatch");
       self.postMessage({ maps: result.maps.map(({ mapName, rounds }) => ({ mapName, rounds })) });
       return;
