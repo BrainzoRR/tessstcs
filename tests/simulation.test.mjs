@@ -478,7 +478,7 @@ test("ten deterministic tracks obey speed and meet both ends of each duel and bo
     assert.equal(tracks.length,10);
     if (!i) assert.deepEqual(tracks,buildMovement(structuredClone(s)).tracks);
     for (const [j,track] of tracks.entries()) {
-      check(track.id,0,spawn(map,track.side,j%5));
+      check(track.id,0,s.spawns?.[track.id] ?? spawn(map,track.side,j%5));
       for (const l of track.legs) {
         assert.ok(l.duration*mapLayout(map).speed+.001>=l.path.length,map);
         if (l.path.nodes.some(p=>p.level==="lower")) {
@@ -512,7 +512,7 @@ test("stream timeline reaches the right frame, replays the kill and budgets the 
   const {summary}=runRound("stream");
   for (const minutes of [5,10,15,20]) {
     const plan=streamPlan(summary,minutes,true);
-    assert.ok(Math.abs(plan.duration-9000-minutes*60000/22)<.001);
+    assert.ok(Math.abs(plan.duration-18200-minutes*60000/22)<.001);
     assert.equal(streamTime(plan,0),0);
     plan.frames.forEach((ms,i)=>{
       assert.equal(streamTime(plan,ms),summary.timeline[i].elapsed);

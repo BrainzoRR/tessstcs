@@ -1,3 +1,5 @@
+import {highlights,studio,reelMs,clipMs,clipTime} from "../lib/studio.js";
+import {playCrowd} from "../lib/arena.js";
 import { MatchInsights, RoundAudit } from "./MatchInsights";
 import { DecisionReview } from "./DecisionReview";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -361,14 +363,16 @@ export function Lab({ teams, ru }) {
     </section>
   );
 }
-export function Film({ round, ru, clock, vision }) {
+export function Film({ round, ru, clock, vision, xray=false, focus }) {
   const movement = useMemo(() => buildMovement(round), [round]);
   return (
     <div className="flex flex-wrap justify-center gap-2">
-      {Object.entries(RADAR_ASSETS[round.mapName]).map(([level, src]) => (
-        <div key={level} className="relative aspect-square w-full max-w-[500px] flex-1 bg-[#08121e]">
+      {Object.entries(RADAR_ASSETS[round.mapName]).filter(([level])=>!focus||focus.victimPositionSeed.level===level).map(([level, src]) => (
+        <div key={level} className="relative aspect-square w-full max-w-[500px] flex-1 bg-[#08121e] overflow-hidden">
+        <div className="absolute inset-0" style={focus?clipZoom(focus):undefined}>
           <img src={src} alt={level} className="absolute inset-0 w-full" />
-          <Observer motion={{ round, movement, clock, vision }} frame={frame} view={view} level={level} />
+          <Observer motion={{ round, movement, clock, vision, xray }} frame={frame} view={view} level={level} />
+        </div>
         </div>
       ))}
     </div>
@@ -376,6 +380,7 @@ export function Film({ round, ru, clock, vision }) {
 }
 function Playback({ maps, ru }) {
   const [vision,setVision]=useState("");
+  const [xray,setXray]=useState(false);
   const [map, setMap] = useState(0),
     [round, setRound] = useState(0),
     [play, setPlay] = useState(true),
@@ -465,9 +470,12 @@ function Playback({ maps, ru }) {
           <option value="">{ru?"Все игроки":"All players"}</option>
           {Object.values(r.startLoadouts).flat().map(p=><option key={p.id} value={"p/"+p.id}>{p.nickname} · POV</option>)}
         </select>
+        {!vision&&<button aria-pressed={xray} onClick={()=>setXray(!xray)}>X-ray {xray?"✓":"–"}</button>}
+        {!vision&&xray&&<small>{ru?"Стрелка — видит · кольцо — заметил · пунктир — преграда или вне обзора":"Arrow · visibility / ring · spotted / dashed · obstructed or out of view"}</small>}
         {vision&&<small>{ru?"Линия — прицел · ≈ звук · ? последняя известная позиция":"Line — aim · ≈ sound · ? last known position"}</small>}
       </div>
-      <Film clock={clock} round={r} ru={ru} vision={vision} />
+      <Film clock={clock} round={r} ru={ru} vision={vision} xray={xray} />
+      <Studio rounds={list} ru={ru} />
       <RoundAudit round={r} ru={ru} jump={t=>{setPlay(false);seek(t)}} />
       <DecisionReview round={r} ru={ru} at={at} jump={t=>{setPlay(false);seek(t)}} />
       <small>
@@ -512,7 +520,7 @@ export function Review({ results, ru }) {
         <b>
           {ru ? "Протокол серии" : "Series record"} · v{record.version}
         </b>
-        {[ENGINE,"7.0.0","6.0.0","5.0.0","4.0.0"].includes(record.version) && (
+        {[ENGINE,"8.0.0","7.0.0","6.0.0","5.0.0","4.0.0"].includes(record.version) && (
           <button disabled={busy} onClick={load}>
             {busy
               ? ru
@@ -551,7 +559,7 @@ export function Review({ results, ru }) {
       {results.maps?.length > 0 && results.maps.every((m) =>
         m.rounds?.every((r) => r.playerRoundStats && r.sides && r.timeline)
       ) && <MatchInsights results={results} ru={ru} />}
-      {![ENGINE,"7.0.0","6.0.0","5.0.0","4.0.0"].includes(record.version) && (
+      {![ENGINE,"8.0.0","7.0.0","6.0.0","5.0.0","4.0.0"].includes(record.version) && (
         <p>{ru ? "Для повтора нужна исходная версия движка" : "Original engine version required"}</p>
       )}
       {error && (
@@ -603,31 +611,116 @@ export function HalfReport({ rounds, ru }) {
     </div>
   );
 }
-export function MapMoment({ map, ru }) {
-  const i = bestRound(map.rounds),
-    round = map.rounds[i];
-  const kills = round.timeline.filter((e) => e.kind === "kill");
-  const hero = [...Object.values(round.playerRoundStats).flat()].sort((a, b) => b.kills - a.kills)[0];
-  const last = kills.findLast((e) => e.killerId === hero.id)?.elapsed ?? round.endedAt;
-  const clock = useRef(Math.max(0, last - 6));
+function clipZoom(kill) {
+  const a = kill.killerPositionSeed,
+    b = kill.victimPositionSeed;
+  const zoom = Math.min(2.4, 0.74 / Math.max(0.01, Math.abs(a.x - b.x), Math.abs(a.y - b.y)));
+  const axis = (a, b) => Math.max(0, Math.min(1, (((a + b) * zoom) / 2 - 0.5) / (zoom - 1))) * 100 + "%";
+  return zoom > 1.05
+    ? { transform: "scale(" + zoom + ")", transformOrigin: axis(a.x, b.x) + " " + axis(a.y, b.y) }
+    : {};
+}
+
+function Studio({ rounds, ru }) {
+  const { teams, duel } = useMemo(() => studio(rounds), [rounds]);
+  const rows = [
+    [ru ? "Убийства с AWP" : "AWP kills", "awp"],
+    [ru ? "Урон гранатами" : "Utility damage", "damage"],
+    [ru ? "Ослепления соперников" : "Enemies flashed", "flashes"],
+    [ru ? "Поражения после первой потери" : "Lost after first death", "lostEntry"],
+    [ru ? "Проиграны после установки за T" : "T losses after plant", "lostPlant"],
+    [ru ? "Не успели поставить" : "Ran out of time", "time"],
+  ];
+  const hero = (k) => {
+    const p = teams[k].star;
+    return (
+      p && (
+        <b>
+          {p.nickname} · {p.kills}/{p.deaths}
+        </b>
+      )
+    );
+  };
+  return (
+    <section className="map-studio">
+      <header>
+        {hero("teamA")}
+        <small>{ru ? "Лидеры карты" : "Map leaders"}</small>
+        {hero("teamB")}
+      </header>
+      {duel && (
+        <strong>
+          {duel.a}　{duel.teamA} – {duel.teamB}　{duel.b}
+        </strong>
+      )}
+      {rows.map(([label, k]) => (
+        <div key={k}>
+          <b>{teams.teamA[k]}</b>
+          <span>{label}</span>
+          <b>{teams.teamB[k]}</b>
+        </div>
+      ))}
+    </section>
+  );
+}
+
+function Clip({ round, clip, ms, ru, audio, volume }) {
+  const clock = useRef(0);
+  const start = useRef(Date.now() - ms);
+  const { hero, kill, index, clutch } = clip;
   useEffect(() => {
-    const start = Date.now();
-    const id = setInterval(() => {
-      clock.current = Math.max(0, last - 6) + (Date.now() - start) * 0.0018;
-    }, 30);
-    return () => clearInterval(id);
-  }, [last]);
+    let frame;
+    const tick = () => {
+      clock.current = clipTime(kill, Date.now() - start.current);
+      frame = requestAnimationFrame(tick);
+    };
+    tick();
+    return () => cancelAnimationFrame(frame);
+  }, [kill]);
+  useEffect(() => {
+    if (!audio?.current || !volume) return;
+    const timer = setTimeout(
+      () => void playCrowd(audio.current, clutch >= 2 || hero.kills >= 4 ? "roar" : "cheers", volume * 0.8),
+      Math.max(0, start.current + 1800 - Date.now()),
+    );
+    return () => clearTimeout(timer);
+  }, [audio, volume, hero, clutch]);
   return (
     <div className="cast-break">
       <small>
-        {map.mapName} · R{i + 1} · {ru ? "Момент карты" : "Map highlight"}
+        {round.mapName}　/　R{index + 1}　·　{ru ? "Моменты карты" : "Map highlights"}　/　×0.5
       </small>
-      <section style={{ width: "min(90vw," + (map.mapName === "Nuke" ? 120 : 60) + "vh)" }}>
-        <Film round={round} clock={clock} ru={ru} />
+      <section style={{ width: "min(90vw,60vh)" }}>
+        <Film round={round} clock={clock} ru={ru} focus={kill} />
       </section>
       <strong>
-        ★ {hero.nickname} · {hero.kills}K
+        ★ {hero.nickname}　{clutch ? "1v" + clutch : hero.kills + "K"}　·　{hero.damage} DMG
       </strong>
     </div>
+  );
+}
+
+export function MapMoment({ map, ru, ms, audio, volume }) {
+  const clips = useMemo(() => highlights(map.rounds), [map]);
+  const clip = clips[Math.floor(ms / clipMs)];
+  if (ms >= reelMs || !clip)
+    return (
+      <div className="cast-break">
+        <small>
+          {map.mapName}　·　{ru ? "Разбор карты" : "Studio"}
+        </small>
+        <Studio rounds={map.rounds} ru={ru} />
+      </div>
+    );
+  return (
+    <Clip
+      key={clip.index}
+      round={map.rounds[clip.index]}
+      clip={clip}
+      ms={ms % clipMs}
+      ru={ru}
+      audio={audio}
+      volume={volume}
+    />
   );
 }

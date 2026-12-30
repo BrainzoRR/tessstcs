@@ -9,13 +9,28 @@ export function inform(observer, squad, report, at) {
   observer.memory.set(report.key, fact);
   if (observer.reports && fact.kind === "visual")
     observer.reports.push({ kind: "intel", id: observer.id, at, target: fact.key, pos: fact.pos, seen: at });
+  const leader = observer.pro && squad.some((m) => m.p.alive && m.p.isCaptain);
+  let shared = fact;
+  if (observer.pro && report.kind === "visual") {
+    const precision = (observer.p.gameSense + observer.p.utility) / 200;
+    const cell = (leader ? 6 : 11) + Math.round((1 - precision) * 18);
+    const round = (n) => Math.min(0.998, Math.max(0.002, (Math.round((n * 500) / cell) * cell) / 500));
+    shared = {
+      ...fact,
+      pos: { ...fact.pos, x: round(fact.pos.x), y: round(fact.pos.y) },
+      velocity: leader && precision > 0.78 ? fact.velocity : undefined,
+    };
+  }
   for (const mate of squad) {
     if (mate === observer || !mate.p.alive) continue;
     const delay = 0.35 + (200 - observer.p.gameSense - mate.p.gameSense) / 95;
-    const due = at + delay * (1 - (observer.bonds?.[mate.id] ?? 0) * 0.25);
+    const extra = observer.pro
+      ? (leader ? 0 : 0.38) + (observer.engaged ? 0.18 : 0) + Math.min(0.48, mate.radio.length * 0.075)
+      : 0;
+    const due = at + extra + delay * (1 - (observer.bonds?.[mate.id] ?? 0) * 0.25);
     // Faster callers may overtake older radio messages.
     const index = mate.radio.findIndex((message) => message.due > due);
-    mate.radio.splice(index < 0 ? mate.radio.length : index, 0, { fact, due });
+    mate.radio.splice(index < 0 ? mate.radio.length : index, 0, { fact: shared, due });
   }
 }
 

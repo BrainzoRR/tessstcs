@@ -1,3 +1,4 @@
+import {breakMs} from "./studio.js";
 // The simulator has already computed the result. Only reveal information
 // available at this playback frame, including at halftime and in overtime.
 export function streamState(summary, events, playing) {
@@ -69,7 +70,7 @@ export function streamPlan(round, minutes, mapEnd, intro = 0) {
     replayEnd: intro + budget,
     finish,
     decisive,
-    duration: intro + budget + (mapEnd ? 9000 : 0),
+    duration: intro + budget + (mapEnd ? breakMs : 0),
   };
 }
 

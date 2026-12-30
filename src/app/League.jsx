@@ -1,3 +1,5 @@
+import { seedField, source } from "../lib/vrs.js";
+import { createInitialAppData } from "../lib/simulation.js";
 import { useState, useMemo } from "react";
 import { Trophy, Shuffle } from "lucide-react";
 import { eventOf, formats, schedule, validEvent } from "../lib/tournament.js";
@@ -18,7 +20,7 @@ const names = {
 };
 const field = "rounded-xl border border-border bg-surface px-3 py-2 text-sm text-text min-w-0";
 const button = "rounded-xl bg-accent px-4 py-2 font-semibold text-bg disabled:opacity-40";
-export default function League({ teams = [], history, ru, launch, open, publicId, disabled }) {
+export default function League({ addTeams, teams = [], history, ru, launch, open, publicId, disabled }) {
   const [local, setLocal] = useState(() => (publicId ? [] : read())),
     [id, setId] = useState(publicId || local[0]?.id || "");
   const [format, setFormat] = useState("single"),
@@ -164,6 +166,22 @@ export default function League({ teams = [], history, ru, launch, open, publicId
             <span className="text-muted">
               {format === "swiss" ? "8 / 16" : "4 / 8 / 16"} {ru ? "команд" : "teams"}
             </span>
+            <button
+              className="quiet-action"
+              onClick={() => {
+                const { ids, additions } = seedField(teams, createInitialAppData().teams);
+                if (additions.length) addTeams(additions);
+                pick(ids);
+              }}
+            >
+              {ru ? "Посеять топ-16 VRS" : "Seed VRS top 16"}
+            </button>
+            <a className="text-sm text-muted underline" href={source} target="_blank" rel="noreferrer">
+              Valve · 07.12.2026
+            </a>
+            <span className="text-xs text-muted">
+              {ru ? "Роли и навыки оценочные" : "Estimated roles and skills"}
+            </span>
             <button className="quiet-action" onClick={shuffle}>
               <Shuffle size={16} /> {ru ? "Жеребьёвка" : "Draw"}
             </button>
@@ -182,6 +200,9 @@ export default function League({ teams = [], history, ru, launch, open, publicId
                 }
                 className={field + " text-left truncate aria-pressed:border-accent aria-pressed:text-accent"}
               >
+                {t.vrs?.points > 0 && (
+                  <small className="float-right pl-1 text-muted tabular-nums">{t.vrs.points} VRS</small>
+                )}
                 {picked.includes(t.id) ? picked.indexOf(t.id) + 1 : "+"}　{t.name}
               </button>
             ))}

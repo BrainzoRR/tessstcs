@@ -118,6 +118,13 @@ export function checkAngles(map, bot, at, clouds, actions) {
     index = Math.floor((at - scan.start) / scan.delay);
   const aim = scan.angles[index];
   if (!aim || distance(bot.pos, aim) < 4) return false;
+  if (bot.pro && at === scan.start && at >= (bot.nextClear ?? 0)) {
+    bot.nextClear = at + 2;
+    const wide = bot.sniper || (bot.traits.aggression > 0 && !bot.quiet);
+    if (wide) bot.swingUntil = at + 0.5;
+    else bot.slowUntil = at + 0.5;
+    actions.push({ at, id: bot.id, kind: wide ? "wideSwing" : "slice", aim });
+  }
   face(bot, aim, at);
   if (at === scan.start + index * scan.delay)
     actions.push({ kind: "preAim", id: bot.id, at, side: index + 1, aim });
@@ -146,7 +153,7 @@ export function jiggle(map, bot, at, clouds, actions) {
     return;
   bot.probed = true;
   if (bot.traits.movement < 0.54 || bot.traits.aggression < -0.8) return;
-  const watch = bot.watch;
+  const watch = bot.sniper?.pos ?? bot.watch;
   if (distance(bot.pos, watch) < 12) return;
   const yaw = Math.atan2(watch.y - bot.pos.y, watch.x - bot.pos.x);
   for (const sign of [-1, 1]) {
@@ -171,7 +178,7 @@ export function jiggle(map, bot, at, clouds, actions) {
       if (canSee(map, bot.pos, aim, clouds) || !canSee(map, pos, aim, clouds)) continue;
       const duration = Math.ceil((out.length / (bot.speed * 0.92)) * 4) / 4;
       bot.shoulder = { pos, from: bot.pos, aim, turn: at + duration, end: at + duration * 2 + 0.25 };
-      actions.push({ kind: "shoulder", id: bot.id, at, end: bot.shoulder.end, aim });
+      actions.push({ kind: bot.sniper ? "baitAWP" : "shoulder", id: bot.id, at, end: bot.shoulder.end, aim });
       return;
     }
   }

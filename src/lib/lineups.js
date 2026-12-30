@@ -1,3 +1,4 @@
+import { lob } from "./ballistics.js";
 import { classic } from "./terrain.js";
 import records from "./throws.json" with { type: "json" };
 import { distance, point, nearestLane, clearLine, route, walk } from "./navigation.js";
@@ -50,6 +51,7 @@ export function library(map) {
   return catalog.get(map);
 }
 export function trace(map, e) {
+  if(e.arc)return [e.origin,...e.arc.map(([x,y,z])=>({x:x/5000,y:y/5000,z,level:e.pos.level})),e.pos];
   const line = library(map)[e.lineup];
   if (!line) return [e.origin, e.pos];
   const points = [e.origin];
@@ -146,6 +148,11 @@ export function selectThrow(map, squad, ct, grenade, goal, at, previous) {
       }
       break;
     }
+  }
+  if(best?.actor.pro){
+    const flight=lob(map,best.actor,best.pos,type,best.flight);
+    if(!flight)return;
+    return {...best,...flight};
   }
   return best;
 }

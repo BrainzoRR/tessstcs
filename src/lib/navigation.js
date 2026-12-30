@@ -185,6 +185,7 @@ export function graphFor(map) {
   const bridge = crossings[map];
   const open = new Uint8Array(map === "Nuke" || bridge ? count * 2 : count);
   const height = new Float32Array(open.length);
+  const metal = new Uint8Array(open.length);
   const solid = new Float32Array(open.length);
   solid.fill(Infinity);
   for (const offset of map === "Nuke" ? [0, count] : [0]) {
@@ -208,10 +209,11 @@ export function graphFor(map) {
     const x = Math.round(pos.x * 500),
       y = Math.round(pos.y * 500);
     height[i] = floorZ(map, x, y, pos.level === "lower", pos.under);
-    for (const [x0, y0, x1, y1, h] of cover[map + (pos.level === "lower" ? "Lower" : "")] ?? []) {
+    for (const [x0, y0, x1, y1, h, material] of cover[map + (pos.level === "lower" ? "Lower" : "")] ?? []) {
       if (x >= x0 && x < x1 && y >= y0 && y < y1) {
         open[i] = 0;
         solid[i] = h;
+        metal[i] = Number(material === "metal");
       }
     }
   }
@@ -395,6 +397,7 @@ export function graphFor(map) {
     nearest,
     height,
     solid,
+    metal,
     bridge,
     cache: new Map(),
     degree,
@@ -566,7 +569,7 @@ export function clearLine(map, a, b, eye = 64, target = 64, penetration = null) 
     [a, b] = [b, a];
     [eye, target] = [target, eye];
   }
-  const { open, height, solid, bridge } = graphFor(map);
+  const { open, height, solid, metal, bridge } = graphFor(map);
   const x = a.x * size,
     y = a.y * size,
     dx = b.x * size - x,
@@ -598,7 +601,12 @@ export function clearLine(map, a, b, eye = 64, target = 64, penetration = null) 
     // Only the low, modelled cover pieces qualify. A full-height wall,
     // a floor or a bridge deck always stops the ray, even for an AWP.
     if (!penetration || open[i] || low <= 3 || solid[i] > 54) return true;
-    penetration.used += (exit - enter) * penetration.length;
+    const width = (exit - enter) * penetration.length;
+    if (penetration.layered && width > 0) {
+      penetration.thickness += width;
+      penetration.material = metal[i] ? "metal" : (penetration.material ?? "wood");
+    }
+    penetration.used += width * (penetration.layered && metal[i] ? 1.85 : 1);
     return penetration.used > penetration.max;
   }
   const offset = a.level === "lower" ? count : 0;
