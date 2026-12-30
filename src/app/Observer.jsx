@@ -1,3 +1,6 @@
+import { readLabel } from "./DecisionReview";
+import { heightCue } from "../lib/navigation.js";
+import { cover, withClassicTerrain } from "../lib/terrain.js";
 import { activeSmoke, trace } from "../lib/lineups.js";
 import { title as tacticName } from "./MatchDesk";
 import { spottedBy } from "../lib/broadcast.js";
@@ -165,9 +168,30 @@ export function Observer({ motion, view, frame, level }) {
     let request;
     const shots = (round.actions ?? []).filter((a) => a.kind === "shot");
     const drops = (round.actions ?? []).filter((a) => a.kind === "drop" && a.pos.level === level);
-    const draw = () => {
+    // Build the two cover paths once per view. A faint rim follows the
+    // same cell boundaries used for the shot and the player's route.
+    const low = new Path2D(), tall = new Path2D();
+    const boxes = cover[round.mapName + (level === "lower" ? "Lower" : "")] ?? [];
+    const edge = n => Math.ceil((n-2)/4)*4/500;
+    if (!round.classic) for (const [l,t,w,h,z] of boxes) {
+      if (z > 176) continue;
+      const a = {x:edge(l),y:edge(t)}, b = {x:edge(w),y:edge(h)};
+      (z < 64 ? low : tall).rect(x(a), y(a), x(b)-x(a), y(b)-y(a));
+    }
+    const draw = () => round.classic ? withClassicTerrain(paint) : paint();
+    const paint = () => {
       const time = clock ? clock.current : streamTime(plan, Date.now() - started);
       ctx.clearRect(0, 0, frame.width, frame.height);
+      ctx.save();
+      ctx.fillStyle = "#10182055";
+      ctx.fill(tall);
+      ctx.lineWidth = Math.max(0.8,r*0.1);
+      ctx.strokeStyle = "#e9f4ff66";
+      ctx.stroke(tall);
+      ctx.setLineDash([2,2]);
+      ctx.strokeStyle = "#ffe4a980";
+      ctx.stroke(low);
+      ctx.restore();
       for (const e of areas) if (time < e.until && time >= (e.thrownAt ?? e.elapsed - 1.6)) drawArea(e, time);
       for (const e of impacts) {
         const age = time - e.at;
@@ -320,6 +344,22 @@ export function Observer({ motion, view, frame, level }) {
         circle(cx, cy, r, color, contact ? "white" : "#050a10", contact ? 2.8 : 1.6);
         if (blind.has(t.id)) {
           circle(cx,cy,r*1.28,"#ffffff66","#c6f8ff",r*.3);
+        }
+        const cue = round.classic ? 0 : heightCue(round.mapName, p);
+        if (cue && !p.lift) {
+          ctx.save();
+          ctx.translate(cx - r * 0.88, cy + r * 0.82);
+          const s = Math.max(4, r * 0.53);
+          circle(0, 0, s, "#0b1725", color, 1);
+          ctx.lineWidth = Math.max(1.3, s * 0.32);
+          ctx.strokeStyle = "#fff";
+          ctx.lineJoin = "round";
+          ctx.beginPath();
+          ctx.moveTo(-s*0.55, cue*s*0.24);
+          ctx.lineTo(0, -cue*s*0.33);
+          ctx.lineTo(s*0.55, cue*s*0.24);
+          ctx.stroke();
+          ctx.restore();
         }
         if (p.lift) {
           ctx.fillStyle = "#fff";
@@ -480,6 +520,9 @@ export function BroadcastIntro({ match, round, ru, sides }) {
                   {100 - round.plans[key].share}%
                 </span>
               </p>
+            )}
+            {round.plans?.[key]?.read && (
+              <p className="cast-tactics"><span>{readLabel(round.plans[key].read, ru)}</span></p>
             )}
             {match[key].players.map((p, i) => (
               <div key={p.id} style={{ animationDelay: i * 85 + "ms" }}>

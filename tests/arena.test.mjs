@@ -205,7 +205,8 @@ test("cached stats flag sends only id and boolean and a failed page cannot remov
 });
 import { route, spawn } from "../src/lib/navigation.js";
 import { route as previousRoute } from "../src/lib/v4/navigation.js";
-test("optimized A* preserves exact paths across maps and floors", () => {
+import { withClassicTerrain } from "../src/lib/terrain.js";
+test("archived v5 A* preserves exact v4 paths across maps and floors", () => withClassicTerrain(() => {
   for (const [map, lanes] of Object.entries(MAP_ZONES)) {
     for (const [lane, zones] of Object.entries(lanes)) {
       for (const [index, z] of zones.entries()) {
@@ -215,7 +216,7 @@ test("optimized A* preserves exact paths across maps and floors", () => {
       }
     }
   }
-});
+}));
 test("offline startup shows cached history without writing back partial data", async () => {
   const rows = [{ ...historyEntry("cached"), remoteRevision: "1" }];
   let merged;

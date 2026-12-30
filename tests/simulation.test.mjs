@@ -628,3 +628,21 @@ test("close visible opponents stop for combat and every frag has an unobstructed
   }
   assert.ok(contacts>50 && smokes>20 && flames>20);
 });
+
+test("live decisions respect manual lane assignments, update team memory and leave v6 replays alone", () => {
+  const inputs = roundInputs({ gameSense: 85 });
+  const defense = inputs[1], anchor = defense.players[0];
+  anchor.positions = { Dust: { CT: "A" } };
+  defense.patterns = [{ rush: "B" }, { rush: "B" }];
+  const current = runRound("decisions", inputs, "Dust");
+  assert.equal(current.summary.plans.teamB.read.kind, "rush");
+  assert.equal(current.summary.plans.teamB.stack, "B");
+  assert.equal(current.summary.lanes[anchor.id], "A");
+  assert.equal(current.teamBState.patterns.length, 3);
+  assert.equal(defense.patterns.length, 2);
+  assert.ok(current.summary.actions.some(a => a.kind === "preAim"));
+  assert.ok(!current.summary.actions.some(a => a.kind === "helpCall" && a.to === anchor.id));
+  const old = runRound("decisions", inputs, "Dust", { version: "6.0.0" });
+  assert.equal(old.summary.plans.teamB.read, undefined);
+  assert.ok(!old.summary.actions.some(a => ["heard", "preAim", "helpCall", "entryCall"].includes(a.kind)));
+});

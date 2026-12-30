@@ -1,7 +1,9 @@
+import { surface } from "./surfaces.js";
+
 // Plan coordinates use the untrimmed 500px overview. Vertical distances are
 // approximate Source units relative to each map, including the 64u eye height.
 // A bridge has two paths at identical XY. Only the east/west road goes under it.
-export const crossings = {
+const oldCrossings = {
   Dust: [300, 104, 332, 128], // A short over CT cross
   Anubis: [240, 284, 256, 304], // Mid bridge over canal
 };
@@ -11,6 +13,10 @@ const ramp = (n, start, end) => Math.min(1, Math.max(0, (n - start) / (end - sta
 // Local elevation profiles, including ramps instead of a binary high/low flag.
 // Drawn independently from the movement mask. Do not infer Z from image color.
 export function floorZ(map, x, y, lower = false, under = false) {
+  if (!classic) {
+    // Movement, line traces and interpolated positions agree on cell boundaries.
+    return surface(map, 4 * Math.floor(x / 4) + 2, 4 * Math.floor(y / 4) + 2, lower, under);
+  }
   switch (map) {
     case "Dust":
       if (under) return -128;
@@ -64,7 +70,7 @@ export function elevation(map, p) {
 
 // Solid obstacles missed by the alpha mask. Each rectangle is [left,top,
 // right,bottom,height above ground]. The path solver also avoids these cells.
-export const cover = {
+const oldCover = {
   Dust: [
     [68, 136, 76, 144, 51],
     [408, 80, 416, 88, 49],
@@ -161,3 +167,89 @@ export const cover = {
     [208, 331, 226, 351, 149],
   ],
 };
+
+// Extra stacks and low cover inside otherwise walkable radar silhouettes.
+const obstacles = {
+  Dust: [
+    [248, 104, 260, 116, 84],
+    [140, 188, 156, 196, 108],
+    [452, 148, 464, 156, 56],
+    [88, 144, 104, 152, 74],
+    [352, 68, 360, 76, 48],
+  ],
+  Mirage: [
+    [244, 364, 256, 376, 84],
+    [276, 364, 288, 376, 96],
+    [100, 148, 112, 160, 52],
+    [72, 132, 80, 144, 88],
+  ],
+  Inferno: [
+    [416, 392, 424, 408, 82],
+    [396, 356, 408, 364, 54],
+    [264, 128, 272, 140, 100],
+  ],
+  Ancient: [
+    [84, 104, 96, 116, 88],
+    [324, 124, 336, 136, 68],
+    [356, 196, 372, 212, 176],
+    [392, 336, 404, 348, 64],
+  ],
+  Cache: [
+    [148, 100, 160, 108, 76],
+    [160, 128, 172, 148, 96],
+    [180, 288, 220, 300, 116],
+    [276, 244, 288, 284, 156],
+  ],
+  Nuke: [
+    [328, 300, 336, 320, 104],
+    [312, 232, 328, 244, 128],
+    [344, 344, 356, 368, 96],
+  ],
+  NukeLower: [
+    [284, 276, 292, 284, 52],
+    [300, 228, 308, 236, 76],
+  ],
+  Anubis: [
+    [360, 128, 380, 144, 156],
+    [212, 200, 224, 216, 64],
+    [340, 220, 356, 232, 76],
+  ],
+  Overpass: [
+    [244, 104, 256, 116, 102],
+    [356, 152, 376, 172, 200],
+    [156, 276, 176, 284, 84],
+  ],
+};
+const currentCover = Object.fromEntries(
+  Object.entries(oldCover).map(([m, boxes]) => [m, [...boxes, ...obstacles[m]]]),
+);
+const currentCrossings = { ...oldCrossings, Mirage: [208, 136, 224, 160] };
+
+// Only during synchronous archive reconstruction. Both the worker and the
+// viewer restore the active geometry before returning to the event loop.
+export let classic = false,
+  cover = currentCover,
+  crossings = currentCrossings;
+export function withClassicTerrain(run) {
+  if (classic) return run();
+  classic = true;
+  cover = oldCover;
+  crossings = oldCrossings;
+  try {
+    return run();
+  } finally {
+    classic = false;
+    cover = currentCover;
+    crossings = currentCrossings;
+  }
+}
+export function sameGround(map, a, b) {
+  if (a.level !== b.level) return false;
+  if (classic) return !!a.under === !!b.under;
+  return (
+    Math.abs(
+      floorZ(map, a.x * 500, a.y * 500, a.level === "lower", a.under) -
+        floorZ(map, b.x * 500, b.y * 500, b.level === "lower", b.under),
+    ) <= 48
+  );
+}

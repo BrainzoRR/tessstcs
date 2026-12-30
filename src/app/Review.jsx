@@ -1,3 +1,4 @@
+import { DecisionReview } from "./DecisionReview";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Observer } from "./Observer";
 import { prepareSeries, ENGINE } from "../lib/preparation.js";
@@ -458,6 +459,7 @@ function Playback({ maps, ru }) {
         onChange={(e) => seek(+e.target.value)}
       />
       <Film clock={clock} round={r} ru={ru} />
+      <DecisionReview round={r} ru={ru} at={at} jump={t=>{setPlay(false);seek(t)}} />
       <small>
         {kills.map((e) => e.killerNickname + " [" + e.weaponLabel + "] " + e.victimNickname).join(" · ") ||
           "5 v 5"}
@@ -500,7 +502,7 @@ export function Review({ results, ru }) {
         <b>
           {ru ? "Протокол серии" : "Series record"} · v{record.version}
         </b>
-        {[ENGINE,"4.0.0"].includes(record.version) && (
+        {[ENGINE,"6.0.0","5.0.0","4.0.0"].includes(record.version) && (
           <button disabled={busy} onClick={load}>
             {busy
               ? ru
@@ -536,7 +538,7 @@ export function Review({ results, ru }) {
           </article>
         ))}
       </details>
-      {![ENGINE,"4.0.0"].includes(record.version) && (
+      {![ENGINE,"6.0.0","5.0.0","4.0.0"].includes(record.version) && (
         <p>{ru ? "Для повтора нужна исходная версия движка" : "Original engine version required"}</p>
       )}
       {error && (

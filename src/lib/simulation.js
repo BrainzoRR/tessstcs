@@ -1,3 +1,5 @@
+import { adapt, learn } from "./calling.js";
+import { classic } from "./terrain.js";
 import { counterPlan, ENGINE } from "./preparation.js";
 import {styles, bookOf,combineCalls,adjustPlan,callWeight} from "./playbook.js";
 import {volley} from "./gunplay.js";
@@ -1897,6 +1899,7 @@ function resetTeamForHalf(teamStateInput, side, money) {
   const teamState = deepClone(teamStateInput);
   teamState.side = side;
   teamState.reads = [];
+  delete teamState.patterns;
   teamState.recentResults=[]; teamState.lastBuy=null;
   teamState.lossStreak = 0;
   teamState.lossLevel = money === 800 ? 1 : 0;
@@ -2428,6 +2431,10 @@ function simulateRoundInternal(teamAStateInput, teamBStateInput, mapName, econom
   const plans = Object.fromEntries([tKey,ctKey].map(k=>[k,combineCalls(teamStates[k],mapName,roundContext.timeoutCalled===k)]));
   const attack=plans[tKey],defense=plans[ctKey];
   counterPlan(teamStates[ctKey],mapName,defense);
+  const awareness = !classic && roundContext.version !== "6.0.0";
+  if (awareness) {
+    for (const k of [ctKey,tKey]) adapt(teamStates[k],plans[k],roundContext.timeoutCalled===k);
+  }
   adjustPlan(timing,attack,defense);
   const strategy = chooseStrategy(mapName, teamStates[tKey], timing.shareA,attack);
   if(strategy.id==="fake" && attack.double)strategy.label="double "+strategy.label;
@@ -2512,7 +2519,7 @@ function simulateRoundInternal(teamAStateInput, teamBStateInput, mapName, econom
     return timeline.at(-1);
   };
   const battle=playBattle({
-    map:mapName,teams:teamStates,lanes,attack,defense,catalog:WEAPON_CATALOG,refresh:updateInventoryMeta,target:plantSite,probe,fake:strategy.id==="fake"?strategy.site:null,timing,emit,consume:consumeUtility,
+    map:mapName,teams:teamStates,lanes,attack,defense,awareness,catalog:WEAPON_CATALOG,refresh:updateInventoryMeta,target:plantSite,probe,fake:strategy.id==="fake"?strategy.site:null,timing,emit,consume:consumeUtility,
     damage(event,actor,other,at,amount,lastDeath) {
       const player=other.p,thrower=actor.p;
       const damage=Math.min(player.hp,amount);
@@ -2620,7 +2627,11 @@ function simulateRoundInternal(teamAStateInput, teamBStateInput, mapName, econom
   plantSite=battle.target;
   const pickups=battle.pickups;
   // Only confirmed plants and witnessed attacks teach the defense a site.
-  const observed=plantedAt?plantSite:timeline.findLast(e=>e.kind==="kill" && e.site===plantSite)?.site;
+  let observed;
+  if (awareness) {
+    observed = learn(teamStates[ctKey],battle.notes.CT,plantedAt ? plantSite : null,null,winnerKey===ctKey);
+    learn(teamStates[tKey],battle.notes.T,plantedAt ? plantSite : null,plantSite,winnerKey===tKey);
+  } else observed=plantedAt?plantSite:timeline.findLast(e=>e.kind==="kill" && e.site===plantSite)?.site;
   for(const key of [tKey,ctKey]){
     const team=teamStates[key];
     team.lastBuy=roundContext.roundType[key];
@@ -2883,6 +2894,7 @@ function stepMatchInternal(matchInput) {
       matchFormat: match.format,
       stage: match.tournament.stage,
       mapIndex:match.currentMapIndex,
+      version:match.record?.version,
     }
   );
 

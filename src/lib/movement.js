@@ -10,23 +10,36 @@ import {
   walk,
 } from "./navigation.js";
 
+import { classic, elevation, sameGround, withClassicTerrain } from "./terrain.js";
 import { MAP_ZONES } from "./contacts.js";
 import { random } from "./simulationRandom.js";
 
 export const step = 0.25;
 export const isFire = (e) => e.grenade === "incendiary" || e.grenade === "molotov";
 
-export function covered(a, b, smoke) {
+export function covered(a, b, smoke, map) {
   const p = smoke.pos;
-  if (a.level !== p.level || (!!a.under === !!b.under && !!a.under !== !!p.under)) return false;
+  if (a.level !== p.level || (classic && !!a.under === !!b.under && !!a.under !== !!p.under)) return false;
   const dx = b.x - a.x,
     dy = b.y - a.y;
-  const t = Math.min(1, Math.max(0, ((p.x - a.x) * dx + (p.y - a.y) * dy) / (dx * dx + dy * dy || 1)));
-  return distance(p, { x: a.x + dx * t, y: a.y + dy * t }) <= smoke.radius;
+  const projection = ((p.x - a.x) * dx + (p.y - a.y) * dy) / (dx * dx + dy * dy || 1);
+  const t = !map || classic ? Math.min(1, Math.max(0, projection)) : projection;
+  const gap = distance(p, { x: a.x + dx * t, y: a.y + dy * t });
+  if (gap > smoke.radius) return false;
+  if (!map || classic) return true;
+  // Intersect the horizontal chord of the smoke with the vertical ray.
+  // Testing just its midpoint misses shots grazing the cloud on a ramp.
+  const half = dx || dy ? Math.sqrt((smoke.radius ** 2 - gap ** 2) / ((dx * dx + dy * dy) * 500 ** 2)) : 1;
+  if (t + half < 0 || t - half > 1) return false;
+  const z = elevation(map, a) + 64 - elevation(map, p);
+  const dz = elevation(map, b) - elevation(map, a);
+  const enter = z + dz * Math.max(0, t - half),
+    exit = z + dz * Math.min(1, t + half);
+  return Math.max(enter, exit) >= -4 && Math.min(enter, exit) <= 144;
 }
 
 export function canSee(map, a, b, clouds) {
-  return a.level === b.level && !clouds.some((e) => covered(a, b, e)) && clearLine(map, a, b);
+  return a.level === b.level && !clouds.some((e) => covered(a, b, e, map)) && clearLine(map, a, b);
 }
 
 function offset(map, p, r, angle) {
@@ -175,8 +188,7 @@ export function advance(map, b, at, fire, enemies) {
   }
   for (const e of fire) {
     if (
-      pos.level === e.pos.level &&
-      !!pos.under === !!e.pos.under &&
+      sameGround(map, pos, e.pos) &&
       distance(pos, e.pos) < e.radius &&
       distance(pos, e.pos) <= distance(b.pos, e.pos)
     ) {
@@ -218,6 +230,7 @@ export function maneuver(map, b, at, stage, destination, pace, roam) {
 }
 
 export function buildMovement(round) {
+  if (round.classic && !classic) return withClassicTerrain(() => buildMovement(round));
   const site = location(round.mapName, "site", round.plantSite, "plant");
   const tracks = [];
   for (const team of ["teamA", "teamB"]) {
