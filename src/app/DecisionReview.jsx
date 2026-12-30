@@ -13,6 +13,14 @@ export function readLabel(read, ru) {
 }
 
 const groups = {
+  baitAWP: "angle",
+  wideSwing: "angle",
+  slice: "angle",
+  dodgeFlash: "angle",
+  sprayCrouch: "angle",
+  plantChoice: "call",
+  tapCall: "sound",
+
   pairSwing: "pair",
   lateSwing: "pair",
   crossfire: "pair",
@@ -44,6 +52,14 @@ const options = {
   angle: ["Углы", "Angles"],
 };
 const labels = {
+  baitAWP: ["Выманивает выстрел AWP", "Baiting the AWP"],
+  wideSwing: ["Широкий выход", "Wide swing"],
+  slice: ["Проверяет угол шагом", "Slow clear"],
+  dodgeFlash: ["Отворачивается от флешки", "Turns from flash"],
+  sprayCrouch: ["Приседает во время спрея", "Crouch spray"],
+  plantChoice: ["Выбор места установки", "Plant choice"],
+  tapCall: ["Выход на звук разминирования", "Peek on defuse sound"],
+
   pairSwing: ["Парный выход", "Paired peek"],
   lateSwing: ["Опоздал на выход", "Late peek"],
   crossfire: ["Перекрёстный огонь", "Crossfire"],
@@ -97,7 +113,7 @@ export function DecisionReview({ round, ru, at, jump }) {
   const previous = rows.findLast((e) => e.at < at);
   const start = Math.max(0, Math.min(index - 1, rows.length - 4));
   const plans = Object.entries(round.plans ?? {}).filter(
-    ([k, p]) => p.read && (side === "all" || round.sides[k] === side),
+    ([k, p]) => (p.read || p.opener || p.sniper) && (side === "all" || round.sides[k] === side),
   );
   if (!events.length && !plans.length) return null;
   function describe(e) {
@@ -132,7 +148,19 @@ export function DecisionReview({ round, ru, at, jump }) {
           <b>
             {round.sides[key]} · {p.captain}
           </b>{" "}
-          {readLabel(p.read, ru)}
+          {p.read && readLabel(p.read, ru)}
+          {p.opener && (
+            <>
+              {" "}
+              · {ru ? "Первым идёт" : "First in"} {players.get(p.opener)?.name} · ≈{p.arrival}s
+            </>
+          )}
+          {p.sniper && (
+            <>
+              {" "}
+              · AWP {p.sniper.lane} ×{p.sniper.count} → {ru ? "контрфлешка" : "counter-flash"}
+            </>
+          )}
         </small>
       ))}
       <div className="decision-list">

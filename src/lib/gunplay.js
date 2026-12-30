@@ -98,7 +98,8 @@ export function acquisition(bot, edge, at, enemy) {
   return Math.max(
     0.11,
     0.39 +
-      pivot +
+      pivot -
+      (bot.pro && bot.leg && turn < 0.55 && bot.gun.id !== "AWP" ? 0.06 * t.movement : 0) +
       (bot.style
         ? (at < bot.panic ? 0.085 : 0) +
           (at < bot.missedUntil ? 0.075 : 0) -
@@ -169,6 +170,7 @@ export function hitPart(map, bot, target, gap, skill, when, moving) {
   const recoil = Math.min(0.36, Math.max(0, g.chain - 1) * 0.041) * (1.36 - bot.p.aim / 155);
   const accuracy =
     (awp ? 0.88 : 0.51) +
+    (bot.pro && bot.pos.lift < 0 && !moving ? 0.055 : 0) +
     skill * 0.18 -
     gap * (awp ? 0.0008 : smg ? 0.0036 : 0.0021) -
     (bot.style ? -g.adjustment : recoil) -
@@ -193,11 +195,31 @@ export function hitPart(map, bot, target, gap, skill, when, moving) {
   const height = { head: 64, chest: 44, arms: 40, legs: 19 }[part];
   if (clearLine(map, bot.pos, target.pos, 64, height)) return part;
   if (g.pen < 0.7 || (g.capacity <= 20 && !awp) || !clearLine(map, bot.pos, target.pos)) return null;
-  const ray = { length: gap, max: awp ? 8 : 4, used: 0 };
+  const ray = {
+    length: gap,
+    max: awp ? 8 : bot.pro ? 4 * g.pen : 4,
+    used: 0,
+    layered: bot.pro,
+    thickness: 0,
+  };
   if (!clearLine(map, bot.pos, target.pos, 64, height, ray) || !ray.used) return null;
+  if (bot.pro)
+    g.barrier = {
+      material: ray.material,
+      thickness: +ray.thickness.toFixed(2),
+      retained: Math.max(0.14, 0.79 - (0.65 * ray.used) / ray.max),
+    };
   g.throughCover = true;
   return part;
 }
+export function stopDelay(bot) {
+  return bot.breach && bot.stage === "hold"
+    ? 0.22 - 0.14 * bot.traits.movement
+    : bot.style
+      ? 0.34 - 0.2 * bot.traits.movement
+      : 0.5 - 0.22 * bot.traits?.movement || 0.38;
+}
+
 // Process BOTH schedules in chronological order within each simulation tick.
 // No late bullet can fire after its shooter died. Surviving actors keep their magazine.
 export function volley({ map, t, ct, burst, at, skills, actions, impact }) {
@@ -220,14 +242,13 @@ export function volley({ map, t, ct, burst, at, skills, actions, impact }) {
     }
     const gap = distance(t.pos, ct.pos);
     const moving =
-      (when - burst.from <
-        (bot.style ? 0.34 - 0.2 * bot.traits.movement : 0.5 - 0.22 * bot.traits?.movement || 0.38) &&
-        burst.moving.includes(bot.id)) ||
+      (when - burst.from < stopDelay(bot) && burst.moving.includes(bot.id)) ||
       (bot.lift?.kind === "jump" &&
         when < bot.lift.end &&
         (!bot.lift.top || when < bot.lift.up || when > bot.lift.down));
     const pattern = bot.style && shotPattern(bot, target, gap, when);
     const part = hitPart(map, bot, target, gap, skills[firing.indexOf(bot)], when, moving);
+    if (bot.pro) g.miss = part ? 0 : (g.miss ?? 0) + 1;
     g.rounds--;
     g.chain++;
     g.last = when;
@@ -255,10 +276,14 @@ export function volley({ map, t, ct, burst, at, skills, actions, impact }) {
       rounds: g.rounds,
       part,
       throughCover: g.throughCover,
+      ...(g.throughCover && g.barrier && { barrier: g.barrier }),
       damage: part
         ? Math.min(
             target.p.hp,
-            Math.ceil(damageAt(g, part, target.p.roundLoadout, gap) * (g.throughCover ? 0.42 : 1)),
+            Math.ceil(
+              damageAt(g, part, target.p.roundLoadout, gap) *
+                (g.throughCover ? (g.barrier?.retained ?? 0.42) : 1),
+            ),
           )
         : 0,
     };

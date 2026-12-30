@@ -1,3 +1,4 @@
+import { sightPair } from "../lib/studio.js";
 import { readLabel } from "./DecisionReview";
 import { heightCue } from "../lib/navigation.js";
 import { cover, withClassicTerrain } from "../lib/terrain.js";
@@ -19,6 +20,7 @@ export const palettes = {
 export function Observer({ motion, view, frame, level }) {
   const ref = useRef(null);
   const vision = motion.vision;
+  const xray = motion.xray && !vision;
   const clock = motion.clock;
   const { movement, round, plan, started, palette: tint = palettes.classic } = motion;
   useEffect(() => {
@@ -245,6 +247,63 @@ export function Observer({ motion, view, frame, level }) {
         )
           continue;
         drawArea(e, time);
+      }
+      if (xray) {
+        const burst = bursts.find((b) => b.from <= time && b.until >= time);
+        const pair = sightPair(round.mapName, live, clouds, time, blind, burst);
+        if (pair) {
+          const { a, b, seen, back, reason } = pair;
+          ctx.save();
+          const color = reason === "clear" ? "#70ffd0" : reason === "angle" ? "#ffe09b" : "#ff8b87";
+          if (reason !== "clear") ctx.setLineDash([5, 4]);
+          line(a.p, b.p, color, 2);
+          ctx.setLineDash([]);
+          for (const [row, other, can] of [
+            [a, b, seen],
+            [b, a, back],
+          ]) {
+            const yaw = row.t.looks.findLast((e) => e.at <= time)?.yaw;
+            if (Number.isFinite(yaw))
+              line(
+                row.p,
+                { x: row.p.x + 0.064 * Math.cos(yaw), y: row.p.y + 0.064 * Math.sin(yaw) },
+                tint[row.t.side],
+                2,
+              );
+            const spotted = round.actions?.findLast(
+              (e) =>
+                e.at <= time &&
+                e.id === row.t.id &&
+                e.kind === "intel" &&
+                e.target === other.t.id &&
+                e.seen === e.at,
+            );
+            if (can && spotted && time - spotted.at < 0.5)
+              circle(other.x, other.y, r * 1.65, "transparent", color, 2);
+          }
+          const target = burst
+            ? "DUEL"
+            : { wall: "COVER", smoke: "SMOKE", angle: "FOV", clear: "LOS" }[reason];
+          const text =
+            "#" +
+            a.t.number +
+            " " +
+            (seen ? "→" : "·") +
+            " " +
+            target +
+            " " +
+            (back ? "←" : "·") +
+            " #" +
+            b.t.number;
+          ctx.font = "bold " + Math.max(11, r * 1.2) + "px monospace";
+          ctx.textAlign = "center";
+          const w = ctx.measureText(text).width + 18;
+          ctx.fillStyle = "#07121eee";
+          ctx.fillRect((frame.width - w) / 2, 6, w, 26);
+          ctx.fillStyle = color;
+          ctx.fillText(text, frame.width / 2, 24);
+          ctx.restore();
+        }
       }
       if (me) {
         ctx.save();
@@ -499,6 +558,7 @@ export function Observer({ motion, view, frame, level }) {
     started,
     clock,
     vision,
+    xray,
     tint,
     frame,
     level,

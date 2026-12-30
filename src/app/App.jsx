@@ -108,7 +108,8 @@ import {
 } from "@/lib/archiveStats";
 
 import {WeaponIcon,Grenades,Spectator} from "./Arena.jsx";
-import {crowdCue,playCrowd,silenceArena} from "../lib/arena.js";
+import {reelMs,studioMs} from "../lib/studio.js";
+import {crowdBed,crowdCue,playCrowd,silenceArena} from "../lib/arena.js";
 import League from "./League.jsx";
 import { slimEntryForSync } from "@/lib/archivePayload.js";
 
@@ -298,19 +299,6 @@ function sanitizeMatchSetup(setup, teams) {
   };
 }
 
-const LEGACY_SEED_SIGNATURE = ["FAZE::FAZE", "G2::G2", "NAVI::NAVI", "VIRTUS.PRO::VP"];
-
-function shouldRefreshLegacySeeds(teams) {
-  if (teams.length !== LEGACY_SEED_SIGNATURE.length) {
-    return false;
-  }
-
-  const signature = teams
-    .map((team) => `${team.name.toUpperCase()}::${team.tag.toUpperCase()}`)
-    .sort();
-
-  return signature.every((value, index) => value === LEGACY_SEED_SIGNATURE[index]);
-}
 
 function recoverResultsData(currentMatch, resultsData) {
   if (resultsData) {
@@ -422,7 +410,7 @@ function loadStoredSnapshot() {
     const parsed = JSON.parse(raw);
     const parsedVersion = Number(parsed.snapshotVersion ?? 0);
     const storedTeams = (Array.isArray(parsed.state?.teams) ? parsed.state.teams : parsed.teams ?? fallback.teams).map(normalizeTeam);
-    const teams = shouldRefreshLegacySeeds(storedTeams) ? fallback.teams : storedTeams;
+    const teams = storedTeams;
     const matchHistory = sanitizeMatchHistory(restorePendingHistory(parsed.state?.matchHistory ?? parsed.matchHistory ?? [], window.localStorage));
     const restoredSession =
       parsedVersion >= SNAPSHOT_VERSION ? sanitizeRestoredSession(parsed.state ?? {}) : sanitizeRestoredSession({});
@@ -490,6 +478,7 @@ function appReducer(state, action) {
   switch (action.type) {
     case "NAVIGATE":
       return { ...state, activeView: action.payload };
+    case "ADD_VRS": return {...state,teams:[...state.teams,...action.payload]};
     case "SELECT_TEAM":
       return { ...state, selectedTeamId: action.payload, activeView: "teams" };
     case "UPSERT_TEAM": {
@@ -833,6 +822,18 @@ function MatchApp() {
   useEffect(() => {
     liveMatchRef.current = state.currentMatch;
   }, [state.currentMatch]);
+
+  const crowdPlan=roundPlayback?.plan, crowdRound=roundPlayback?.summary, crowdStart=roundPlayback?.started;
+  useEffect(()=>{
+    if(!soundDesignEnabled||!arenaVolume||!crowdPlan||state.activeView!=="live")return;
+    const movement=buildMovement(crowdRound);
+    const id=setInterval(()=>{
+      const ms=Date.now()-crowdStart,ctx=audioContextRef.current;
+      if(!ctx||ms<crowdPlan.intro||ms>=crowdPlan.replayStart)return;
+      crowdBed(ctx,crowdRound,movement,streamTime(crowdPlan,ms),arenaVolume);
+    },180);
+    return ()=>clearInterval(id);
+  },[soundDesignEnabled,arenaVolume,crowdPlan,crowdRound,crowdStart,state.activeView]);
 
   useEffect(() => {
     if (!soundDesignEnabled || state.activeView !== "live" || livePresentationMode !== "live") {
@@ -1268,7 +1269,7 @@ function MatchApp() {
   };
 
   return (
-    <LanguageContext.Provider value={{ arenaVolume,setArenaVolume,language, setLanguage, t, syncStatus, snapshotError, lastSavedAt, onRetrySync: () => { setSnapshotRetry(value => value + 1); archiveSyncRef.current?.retry(); }, onExport: handleExport, onImport: () => importInputRef.current?.click() }}>
+    <LanguageContext.Provider value={{ audioContextRef,arenaVolume,setArenaVolume,language, setLanguage, t, syncStatus, snapshotError, lastSavedAt, onRetrySync: () => { setSnapshotRetry(value => value + 1); archiveSyncRef.current?.retry(); }, onExport: handleExport, onImport: () => importInputRef.current?.click() }}>
       <AppErrorBoundary onRecover={recoverFromRenderCrash} onResetState={resetSavedState}>
         <div className="min-h-screen text-text">{renderApp()}</div>
       </AppErrorBoundary>
@@ -1333,7 +1334,7 @@ function MatchApp() {
           )}
         >
           <div className="min-w-0 flex-1">
-            {resolvedActiveView==="league" && <League teams={state.teams} history={state.matchHistory} ru={language==="ru"} disabled={!!state.currentMatch}
+            {resolvedActiveView==="league" && <League addTeams={payload=>dispatch({type:"ADD_VRS",payload})} teams={state.teams} history={state.matchHistory} ru={language==="ru"} disabled={!!state.currentMatch}
               open={e=>dispatch({type:"VIEW_HISTORY_RESULT",payload:e.data})}
               launch={(event,g,stream)=>handleStartVeto(stream,{...defaultSetup(state.teams),teamAId:g.a,teamBId:g.b,format:g.series,matchDate:g.date,eventType:"LAN",stage:g.stage,tournamentName:event.name,competition:{event,slot:g.slot},speed:"instant",streamMinutes:matchSetup.streamMinutes,streamPalette:matchSetup.streamPalette})}/>}
             {resolvedActiveView === "home" && (
@@ -4337,6 +4338,7 @@ function StreamMatchView(props) {
   const [blocked,setBlocked]=useState(false);
   const [zoom,setZoom]=useState(true);
   const [vision,setVision]=useState("");
+  const [xray,setXray]=useState(false);
   useEffect(()=>{
     if(!output)return;
     const closed=()=>setOutput(null);
@@ -4361,13 +4363,13 @@ function StreamMatchView(props) {
     setOutput(popup);
   }
   return <>
-    <StreamFeed {...props} vision={vision} setVision={setVision} zoom={zoom} toggleZoom={()=>setZoom(!zoom)} output={output} blocked={blocked} toggleOutput={toggleOutput}/>
-    {output && !output.closed && createPortal(<StreamFeed {...props} vision={vision} cleanOutput zoom={zoom}/>,output.document.body)}
+    <StreamFeed {...props} vision={vision} setVision={setVision} xray={xray} toggleXray={()=>setXray(v=>!v)} zoom={zoom} toggleZoom={()=>setZoom(!zoom)} output={output} blocked={blocked} toggleOutput={toggleOutput}/>
+    {output && !output.closed && createPortal(<StreamFeed {...props} vision={vision} xray={xray} cleanOutput zoom={zoom}/>,output.document.body)}
   </>;
 }
 
 function StreamFeed({
-  cleanOutput=false,vision,setVision,zoom,toggleZoom,output,blocked,toggleOutput,
+  cleanOutput=false,vision,setVision,xray,toggleXray,zoom,toggleZoom,output,blocked,toggleOutput,
   match, activeMap, latestRound, teamAPlayers, teamBPlayers, visibleEvents, playing,
   layoutMode, onLayoutModeChange, presentationMode, onPresentationModeChange,
   killFeedEntries, playbackRate, onPlaybackRateChange, soundDesignEnabled, onSoundDesignChange,
@@ -4397,7 +4399,7 @@ function StreamFeed({
   const ms = plan ? progress*plan.duration : 0;
   const elapsed = plan ? streamTime(plan,ms) : 0;
   const replay = plan?.decisive && ms>=plan.replayStart && ms<plan.replayEnd;
-  const {arenaVolume,setArenaVolume}=useI18n();
+  const {audioContextRef,arenaVolume,setArenaVolume}=useI18n();
   const palette=palettes[match.streamPalette]??palettes.classic;
   const graph=useMemo(()=>buildExpectancySeries(latestRound,activeMap.mapName),[latestRound,activeMap.mapName]);
   const cuts=useMemo(()=>directorPlan(latestRound,plan),[latestRound,plan]);
@@ -4407,7 +4409,7 @@ function StreamFeed({
   const names=Object.values(latestRound?.startLoadouts??{}).flat();
   const pov=names.find(p=>"p/"+p.id===vision);
   const subjectLevel=subject && positionAt(subject,Math.min(elapsed,subject.death)).level;
-  const motion = movement && { movement, round:latestRound, palette, plan, vision, started:playback.started,
+  const motion = movement && { movement, round:latestRound, palette, plan, vision, xray:xray&&!vision, started:playback.started,
     focus: !zoom||vision?null:replay?plan.decisive:focus,
     live:!replay };
   const intermission = playback?.completed && plan && ms>=plan.replayEnd;
@@ -4482,6 +4484,7 @@ function StreamFeed({
           <option value="teamA">{match.teamA.tag} · POV</option><option value="teamB">{match.teamB.tag} · POV</option>
           {names.map(p=><option key={p.id} value={"p/"+p.id}>{p.nickname} · POV</option>)}
         </select>}
+        {plan&&!vision&&<button type="button" className="cast-output" onClick={toggleXray} aria-pressed={xray}>X-ray {xray?"✓":"–"}</button>}
         <button className="cast-output" type="button" aria-pressed={zoom} onClick={toggleZoom}>{ru?"Зум":"Zoom"} {zoom?"✓":"–"}</button>
         <button className="cast-output" type="button" aria-pressed={!!output} onClick={toggleOutput}>
           {output?(ru?"Закрыть OBS":"Close OBS"):(ru?"Окно OBS":"OBS window")}
@@ -4575,7 +4578,7 @@ function StreamFeed({
         ))}
       </footer>
       {plan?.intro>0 && ms<plan.intro && (round===13 ? <HalfReport rounds={activeMap.rounds.slice(0,12)} ru={ru}/> : <BroadcastIntro match={match} round={latestRound} ru={ru} sides={sides} />)}
-      {intermission && (ms-plan.replayEnd<3600?<MapMoment map={playback.completed.maps.filter(m=>m.finished).at(-1)} ru={ru}/>:<MapBreak match={playback.completed} ru={ru} />)}
+      {intermission && (ms-plan.replayEnd<reelMs+studioMs?<MapMoment ms={ms-plan.replayEnd} audio={!cleanOutput && soundDesignEnabled?audioContextRef:null} volume={arenaVolume} map={playback.completed.maps.filter(m=>m.finished).at(-1)} ru={ru}/>:<MapBreak match={playback.completed} ru={ru} />)}
       {expanded && <RadarExpandedModal motion={motion} mapName={activeMap.mapName} markers={displayedMarkers}
         latestMarker={latestRadarMarker} sideLookup={sides} onClose={() => setExpanded(false)} />}
     </section>
@@ -4586,7 +4589,7 @@ function StreamTeam({ team: data }) {
   const { key, team, side, score, series, alive } = data;
   return (
     <div className="cast-team" data-side={side} data-reverse={key === "teamB"}>
-      <div className="cast-logo">{renderLogo(team.logo, team.tag.slice(0, 2))}</div>
+      <div className="cast-logo" data-badge={Boolean(team.vrs && /^[A-Z0-9]{2,3}$/.test(team.logo))}>{renderLogo(team.logo, team.tag.slice(0, 2))}</div>
       <div className="cast-name">
         <strong>{team.name}</strong>
         <div>{side} <span>{Array.from({ length: 5 }, (_, i) => <i key={i} data-on={i < alive} />)}</span></div>
@@ -5795,7 +5798,7 @@ function RadarImageStage({
 }) {
   const areaRef = useRef(null);
   const viewBox = getRadarViewBox(mapName, level);
-  const bomb = bombSite && location(mapName,"site",bombSite,"plant");
+  const bomb = bombSite && (motion?.movement?.site ?? location(mapName,"site",bombSite,"plant"));
   const camera = motion?.focus?.victimPositionSeed?.level===level && !compact ? duelCamera(motion.focus, viewBox,motion.live?motion.focus.zoom??1.32:1.95):null;
   const [imageFrame, setImageFrame] = useState({ left: 0, top: 0, width: 0, height: 0 });
 

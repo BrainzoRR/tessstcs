@@ -50,7 +50,7 @@ function offset(map, p, r, angle) {
   });
 }
 
-export function formation(map, teams, lanes, target, opening, executeAt, probe) {
+export function formation(map, teams, lanes, target, opening, executeAt, probe, starts, opener) {
   const layout = mapLayout(map);
   const site = location(map, "site", target, "plant");
   const bots = [];
@@ -61,7 +61,7 @@ export function formation(map, teams, lanes, target, opening, executeAt, probe) 
       const lane = lanes[p.id],
         rank = ranks[lane] ?? 0;
       ranks[lane] = rank + 1;
-      const start = spawn(map, state.side, slot);
+      const start = starts?.[p.id] ?? spawn(map, state.side, slot);
       const angle = rank * 2.35 + random() * 1.9;
       let anchor = offset(map, point(layout[lane][ct ? 1 : 0]), (ct ? 22 : 13) + random() * 9, angle);
       // On Nuke the hut and lobby are a single connected radar shape.
@@ -141,9 +141,10 @@ export function formation(map, teams, lanes, target, opening, executeAt, probe) 
       (b.p.role === "Entry Fragger" && !ct ? 2 : 1) *
       (b.p.entry + b.p.gameSense + 1);
     let roll = random() * candidates.reduce((n, b) => n + weight(b), 0);
-    const lead = candidates.find((b) => (roll -= weight(b)) < 0);
+    const lead =
+      (!ct && candidates.find((b) => b.id === opener)) || candidates.find((b) => (roll -= weight(b)) < 0);
     if (!lead) continue;
-    lead.peek = Math.max(8, opening - 5);
+    lead.peek = Math.max(8, opening - (starts && ["Anubis", "Overpass"].includes(map) ? 10 : 5));
     lead.probe = nearestLane(map, point(layout[lane][ct ? 0 : 1]));
   }
   return { bots, site };
@@ -165,7 +166,9 @@ export function hold(b) {
 
 export function advance(map, b, at, fire, enemies, clouds = []) {
   if (!b.path || b.offset >= b.path.length) return;
-  const pace = b.pace * (at < b.taggedUntil ? 0.45 : 1);
+  const pace =
+    (b.pro ? Math.min(b.pace * (at < b.swingUntil ? 1.18 : at < b.slowUntil ? 0.72 : 1), b.speed) : b.pace) *
+    (at < b.taggedUntil ? 0.45 : 1);
   if (b.leg && b.leg.pace !== pace) hold(b);
   const next = Math.min(
     b.path.length,
@@ -239,7 +242,7 @@ export function maneuver(map, b, at, stage, destination, pace, roam) {
 
 export function buildMovement(round) {
   if (round.classic && !classic) return withClassicTerrain(() => buildMovement(round));
-  const site = location(round.mapName, "site", round.plantSite, "plant");
+  const site = round.plantPoint ?? location(round.mapName, "site", round.plantSite, "plant");
   const tracks = [];
   for (const team of ["teamA", "teamB"]) {
     const side = round.sides[team];
@@ -260,7 +263,7 @@ export function buildMovement(round) {
         legs,
         lifts: (round.actions ?? []).filter((a) => a.id === p.id && a.height),
         looks: round.looks?.[p.id] ?? [],
-        start: spawn(round.mapName, side, slot),
+        start: round.spawns?.[p.id] ?? spawn(round.mapName, side, slot),
       });
     }
   }
