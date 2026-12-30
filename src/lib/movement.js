@@ -163,7 +163,7 @@ export function hold(b) {
   b.leg = null;
 }
 
-export function advance(map, b, at, fire, enemies) {
+export function advance(map, b, at, fire, enemies, clouds = []) {
   if (!b.path || b.offset >= b.path.length) return;
   const pace = b.pace * (at < b.taggedUntil ? 0.45 : 1);
   if (b.leg && b.leg.pace !== pace) hold(b);
@@ -180,7 +180,15 @@ export function advance(map, b, at, fire, enemies) {
         o.pos.level === pos.level &&
         distance(pos, o.pos) < 15 &&
         distance(pos, o.pos) < distance(b.pos, o.pos) &&
-        clearLine(map, pos, o.pos),
+        clearLine(map, pos, o.pos) &&
+        // At a blind corner the next step can be the first visible one.
+        // Stopping on the hidden side would deadlock both actors indefinitely.
+        !(
+          b.style &&
+          distance(pos, o.pos) >= 5 &&
+          !clearLine(map, b.pos, o.pos) &&
+          canSee(map, pos, o.pos, clouds)
+        ),
     )
   ) {
     hold(b);

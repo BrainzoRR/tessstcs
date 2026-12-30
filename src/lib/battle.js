@@ -1222,7 +1222,7 @@ export function playBattle({
         );
       }
       const before = b.pos;
-      advance(map, b, at, fire, b.ct ? ts : cts);
+      advance(map, b, at, fire, b.ct ? ts : cts, clouds);
       if (awareness && before !== b.pos) b.pendingCue = movementNoise(map, b, before, at);
       let known;
       if (awareness) known = attention(b, at);

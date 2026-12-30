@@ -8,7 +8,7 @@ import { directorPlan } from "../src/lib/stream.js";
 import { matchInsights } from "../src/lib/insights.js";
 import { graphFor, point, clearLine, distance } from "../src/lib/navigation.js";
 import { mount } from "../src/lib/field.js";
-import { raisedPoint } from "../src/lib/movement.js";
+import { advance, raisedPoint } from "../src/lib/movement.js";
 import { auditRound } from "../src/lib/audit.js";
 import { withRandomState, createRandomState } from "../src/lib/simulationRandom.js";
 
@@ -252,8 +252,39 @@ test("audit flags an impossible ray and an interrupted route, separates a long h
 
 test("an explicit save is not flagged as inactivity", () => {
   const pos = point([314, 114]);
-  const leg = { stage: "save", from: 1, until: 2, offset: 0, pace: 10, duration: 1,
-    path: { length: 0 }, full: { nodes: [pos], lengths: [0], length: 0 } };
+  const leg = {
+    stage: "save",
+    from: 1,
+    until: 2,
+    offset: 0,
+    pace: 10,
+    duration: 1,
+    path: { length: 0 },
+    full: { nodes: [pos], lengths: [0], length: 0 },
+  };
   const tracks = [{ id: "a", start: pos, legs: [leg], looks: [], death: Infinity }];
-  assert.deepEqual(auditRound({mapName: "Dust", endedAt: 60, orders: {}, timeline: []}, { tracks }), []);
+  assert.deepEqual(auditRound({ mapName: "Dust", endedAt: 60, orders: {}, timeline: [] }, { tracks }), []);
+});
+
+test("Overpass A carrier clears the last blind corner but cannot overlap in smoke", () => {
+  const pos = point([223.084, 151.084]);
+  const end = point([222, 146.86]);
+  const enemy = { pos: point([230, 142]), p: { alive: true } };
+  assert.equal(clearLine("Overpass", pos, enemy.pos), false);
+  assert.equal(clearLine("Overpass", end, enemy.pos), true);
+  const length = distance(pos, end);
+  const b = {
+    pos,
+    style: {},
+    stage: "site",
+    pace: 19,
+    offset: 0,
+    moves: [],
+    path: { length, nodes: [pos, end], lengths: [0, length] },
+  };
+  advance("Overpass", b, 72, [], [enemy], [{ pos: end, radius: 19 }]);
+  assert.equal(b.pos, pos);
+  advance("Overpass", b, 72.25, [], [enemy], []);
+  assert.equal(b.pos, end);
+  assert.ok(distance(b.pos, enemy.pos) >= 5);
 });

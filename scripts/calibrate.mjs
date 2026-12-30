@@ -40,7 +40,7 @@ const team = (id) => ({
 });
 const results = {};
 for (const map of [...MAP_POOL, ...RESERVE_MAPS]) {
-  if(process.argv.length>3 && !process.argv.slice(3).includes(map))continue;
+  if (process.argv.length > 3 && !process.argv.slice(3).includes(map)) continue;
   const row = labRow(),
     hist = Array(25).fill(0),
     actions = {};
