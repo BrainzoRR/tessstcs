@@ -500,7 +500,7 @@ export function Review({ results, ru }) {
         <b>
           {ru ? "Протокол серии" : "Series record"} · v{record.version}
         </b>
-        {[ENGINE,"4.0.0"].includes(record.version) && (
+        {[ENGINE,"5.0.0","4.0.0"].includes(record.version) && (
           <button disabled={busy} onClick={load}>
             {busy
               ? ru
@@ -536,7 +536,7 @@ export function Review({ results, ru }) {
           </article>
         ))}
       </details>
-      {![ENGINE,"4.0.0"].includes(record.version) && (
+      {![ENGINE,"5.0.0","4.0.0"].includes(record.version) && (
         <p>{ru ? "Для повтора нужна исходная версия движка" : "Original engine version required"}</p>
       )}
       {error && (

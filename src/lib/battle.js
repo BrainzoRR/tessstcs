@@ -3,6 +3,7 @@ import { damageAt, acquisition, loadGun, serviceGun, aligned } from "./gunplay.j
 import { traits } from "./playbook.js";
 import { fallBack, droppedArms, shootingReport, recordRoute, sweepCorner, highPeek } from "./field.js";
 import { raisedPoint, advance, canSee, formation, hold, isFire, maneuver, step } from "./movement.js";
+import { classic, sameGround } from "./terrain.js";
 import { location, clearLine, distance, mapLayout, nearestLane, point, route, walk } from "./navigation.js";
 import { sightline } from "./contacts.js";
 import {
@@ -171,7 +172,7 @@ export function playBattle({
   let dropped = null;
   const key = (b) => b.team;
   const alive = (b) => b.p.alive;
-  const near = (a, b, r) => a.level === b.level && !!a.under === !!b.under && distance(a, b) <= r;
+  const near = (a, b, r) => distance(a, b) <= r && (r > 35 && !classic ? a.level === b.level : sameGround(map, a, b));
   const pairings = ts.flatMap((t) => cts.map((ct) => ({ t, ct, burst: null })));
   const finish = (ct, reason, endedAt) => ({
     winnerKey: key(ct ? cts[0] : ts[0]),

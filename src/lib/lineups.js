@@ -1,3 +1,4 @@
+import { classic } from "./terrain.js";
 import records from "./throws.json" with { type: "json" };
 import { distance, point, nearestLane, clearLine, route, walk } from "./navigation.js";
 import { canSee } from "./movement.js";
@@ -12,7 +13,7 @@ import Inferno from "./demo-data/Inferno.json" with { type: "json" };
 import Overpass from "./demo-data/Overpass.json" with { type: "json" };
 const additions = { Mirage, Dust, Anubis, Ancient, Nuke, Inferno, Overpass };
 const indexByMap = new Map();
-const snapped = new WeakMap();
+const currentSnaps = new WeakMap(), classicSnaps = new WeakMap();
 // Append-only ordering preserves v4 references into the first recording.
 export const demos = records;
 const catalog = new Map();
@@ -85,6 +86,7 @@ function candidates(map, ct, type, goal) {
 }
 export function selectThrow(map, squad, ct, grenade, goal, at, previous) {
   if (!squad.length) return;
+  const snapped = classic ? classicSnaps : currentSnaps;
   const type = grenade === "incendiary" ? "molotov" : grenade;
   let best,
     score = Infinity;

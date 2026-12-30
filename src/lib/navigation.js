@@ -1,4 +1,4 @@
-import { crossings, cover, floorZ, elevation } from "./terrain.js";
+import { classic, crossings, cover, floorZ, elevation } from "./terrain.js";
 import grids from "./routeGrid.json" with { type: "json" };
 import { resolveRadarPosition, spawnInRadarRegion } from "./radar.js";
 
@@ -160,7 +160,8 @@ export function location(map, zone, site, seed) {
 
 const size = 125;
 const count = size * size;
-const graphs = new Map();
+const currentGraphs = new Map(),
+  classicGraphs = new Map();
 // Synchronous A* shares a scratchpad. Tags avoid clearing the grid per search.
 const parents = new Int32Array(count * 2),
   costs = new Float64Array(count * 2),
@@ -178,7 +179,8 @@ const center = (i, bridge) => ({
   ...(bridge && i >= count ? { under: true } : {}),
 });
 export const distance = (a, b) => 500 * Math.sqrt((a.x - b.x) ** 2 + (a.y - b.y) ** 2);
-function graphFor(map) {
+export function graphFor(map) {
+  const graphs = classic ? classicGraphs : currentGraphs;
   if (graphs.has(map)) return graphs.get(map);
   const bridge = crossings[map];
   const open = new Uint8Array(map === "Nuke" || bridge ? count * 2 : count);
@@ -188,6 +190,10 @@ function graphFor(map) {
   for (const offset of map === "Nuke" ? [0, count] : [0]) {
     const runs = grids[map + (offset ? "Lower" : "")];
     for (let i = 0; i < runs.length; i += 2) open.fill(1, offset + runs[i], offset + runs[i + 1] + 1);
+  }
+  if (!classic && map === "Mirage") {
+    // The overview omits the tunnel where its ceiling hides the path.
+    for (let y = 132; y < 216; y += 4) open.fill(1, (y / 4) * size + 52, (y / 4) * size + 56);
   }
   if (bridge) {
     const [x0, y0, x1, y1] = bridge;
@@ -252,8 +258,16 @@ function graphFor(map) {
     ]) {
       for (let y = y0; y <= y1; y += 4)
         for (let x = x0; x <= x1; x += 4) {
+          if (!classic && x === 310 && y >= 226 && y <= 230) continue;
           open[Math.floor(y / 4) * size + Math.floor(x / 4)] = 0;
         }
+    }
+    if (!classic) {
+      // Heaven ladder. Neither the rafters nor the shaft is a walkable ramp.
+      const top = nearest(point([326, 230])),
+        bottom = nearest(point([330, 230]));
+      links.set(top, bottom);
+      links.set(bottom, top);
     }
     // Ramp, vents and secret stairs are the only changes of floor.
     for (const [a, b] of [
@@ -276,19 +290,26 @@ function graphFor(map) {
       links.set(bottom, top);
     }
   }
-  // Crossing boundaries are not four-way junctions. Enter the lower
-  // passage from either side. The elevated lane continues north/south.
-  function neighbor(at, dir) {
+  // Enter the lower passage only along its axis. The other lane stays on top.
+  const passageAxis = map === "Mirage" ? size : 1;
+  function adjacent(at, dir) {
     let n = at + dir;
     if (Math.abs(dir) === 1 && Math.floor(at / size) !== Math.floor(n / size)) return -1;
     if (!bridge) return n;
     if (at >= count) {
       if (open[n]) return n;
-      return Math.abs(dir) === 1 ? n - count : -1;
+      return Math.abs(dir) === passageAxis ? n - count : -1;
     }
-    if (Math.abs(dir) === 1 && !!open[count + n] !== !!open[count + at]) {
+    if (Math.abs(dir) === passageAxis && !!open[count + n] !== !!open[count + at]) {
       return open[count + n] ? count + n : -1;
     }
+    return n;
+  }
+  // One 4px cell spans 36-57 world units, potentially several stair
+  // treads. A diagonal must pass both orthogonal routes AND the rise test.
+  function neighbor(at, dir) {
+    const n = adjacent(at, dir);
+    if (!classic && Math.abs(height[n] - height[at]) > 32) return -1;
     return n;
   }
   // Small islands behind crates cannot be spawn or destination cells.
@@ -310,6 +331,28 @@ function graphFor(map) {
     }
   }
   for (let i = 0; i < open.length; i++) if (!visited[i]) open[i] = 0;
+  // The graph above is connected in BOTH directions without using drops.
+  // Allow deliberate drops only at a known ledge. Never infer a return climb.
+  if (!classic) {
+    const ledges = {
+      Dust: [
+        [354, 94, size],
+        [370, 94, size],
+        [390, 94, size],
+      ],
+      Mirage: [
+        [114, 106, size],
+        [146, 106, size],
+        [314, 362, -1],
+        [314, 374, -1],
+      ],
+    };
+    for (const [x, y, dir] of ledges[map] ?? []) {
+      const at = Math.floor(y / 4) * size + Math.floor(x / 4),
+        to = at + dir;
+      if (open[at] && open[to] && height[at] - height[to] > 32) links.set(at, to);
+    }
+  }
   // Every cell has four cardinal edges, up to four diagonals and one
   // optional level transition. Only compute the list for visited cells.
   const edges = new Uint16Array(open.length * 9),
@@ -332,6 +375,7 @@ function graphFor(map) {
       for (const dy of [-size, size]) {
         const vertical = neighbor(at, dy);
         if (
+          (classic || Math.abs(height[at + dx + dy] - height[at]) <= 32) &&
           open[horizontal] &&
           open[vertical] &&
           neighbor(vertical, dx) === at + dx + dy &&
@@ -340,9 +384,13 @@ function graphFor(map) {
           visit(at + dx + dy, Math.SQRT2);
       }
     }
-    if (links.has(at)) visit(links.get(at), 6);
+    if (links.has(at)) {
+      const to = links.get(at);
+      visit(to, transitionLength(links, at, to) / 4);
+    }
   }
   const graph = {
+    links,
     open,
     nearest,
     height,
@@ -359,19 +407,39 @@ function graphFor(map) {
   return graph;
 }
 
+// Equivalent walking distance, shared by A* and the replay clock.
+function transitionLength(links, from, to) {
+  if (!links.has(to)) return 16; // drop
+  return Math.floor(from / count) === Math.floor(to / count) ? 36 : 24;
+}
+
 export function nearestLane(map, p) {
   return center(graphFor(map).nearest(p), crossings[map]);
+}
+
+function inCell(p, c) {
+  return (
+    p.level === c.level &&
+    !!p.under === !!c.under &&
+    Math.floor(p.x * size) === Math.floor(c.x * size) &&
+    Math.floor(p.y * size) === Math.floor(c.y * size)
+  );
 }
 
 // A* on open cells. Diagonal moves require both adjacent cells. Prefer
 // corridors with clearance and leave the last few pixels to the callout.
 export function route(map, start, end) {
-  if (start.level === end.level && !!start.under === !!end.under && distance(start, end) < 0.001)
+  if (classic && start.level === end.level && !!start.under === !!end.under && distance(start, end) < 0.001)
     return { nodes: [start], lengths: [0], length: 0 };
-  const { open, nearest, cache, bridge, degree, edges, steps, penalty, computeNeighbors } = graphFor(map);
+  const { open, nearest, cache, bridge, links, degree, edges, steps, penalty, computeNeighbors } =
+    graphFor(map);
   const from = nearest(start),
     to = nearest(end);
   if (from === undefined || to === undefined) throw new Error("Unreachable floor on " + map);
+  if (!classic && from === to && distance(start, end) < 0.001) {
+    const cell = center(from, bridge);
+    return { nodes: [inCell(start, cell) ? start : cell], lengths: [0], length: 0 };
+  }
   const key = from * open.length + to;
   if (!cache.has(key)) {
     if (++search > 0xffffffff) {
@@ -423,20 +491,36 @@ export function route(map, start, end) {
     while (cells.at(-1) !== from) cells.push(parents[cells.at(-1)]);
     const path = cells
       .reverse()
-      .filter((cell, i, list) => !i || i === list.length - 1 || cell - list[i - 1] !== list[i + 1] - cell)
-      .map((i) => center(i, bridge));
+      .filter(
+        (cell, i, list) =>
+          !i ||
+          i === list.length - 1 ||
+          cell - list[i - 1] !== list[i + 1] - cell ||
+          (!classic && (links.get(list[i - 1]) === cell || links.get(cell) === list[i + 1])),
+      );
+    for (let i = 0; i < path.length; i++) {
+      const at = path[i],
+        next = path[i + 1];
+      path[i] = {
+        point: center(at, bridge),
+        duration: next !== undefined && links.get(at) === next ? transitionLength(links, at, next) : 0,
+      };
+    }
     if (cache.size >= 3000) cache.delete(cache.keys().next().value);
     cache.set(key, path);
   }
-  const cells = cache.get(key);
+  const path = cache.get(key);
+  const cells = path.map((entry) => entry.point);
   // Never finish a command in an obstacle just because its target was there.
-  const nodes = [start, ...cells, distance(end, cells.at(-1)) < 2.83 ? end : cells.at(-1)];
+  const nodes = [
+    classic || inCell(start, cells[0]) ? start : cells[0],
+    ...cells,
+    (classic ? distance(end, cells.at(-1)) < 2.83 : inCell(end, cells.at(-1))) ? end : cells.at(-1),
+  ];
   const lengths = [0];
   for (let i = 1; i < nodes.length; i++)
-    lengths.push(
-      lengths[i - 1] + (nodes[i - 1].level === nodes[i].level ? distance(nodes[i - 1], nodes[i]) : 24),
-    );
-  return { nodes, lengths, length: lengths.at(-1) };
+    lengths.push(lengths[i - 1] + (path[i - 2]?.duration || distance(nodes[i - 1], nodes[i])));
+  return { nodes, lengths, length: lengths.at(-1), crossing: !classic && bridge };
 }
 
 export function walk(path, amount) {
@@ -449,12 +533,16 @@ export function walk(path, amount) {
     b = nodes[index];
   const t = (amount - lengths[index - 1]) / (lengths[index] - lengths[index - 1]);
   if (a.level !== b.level) return t < 0.5 ? a : b;
-  return {
-    x: a.x + (b.x - a.x) * t,
-    y: a.y + (b.y - a.y) * t,
-    level: b.level,
-    ...((t < 0.5 ? a : b).under ? { under: true } : {}),
-  };
+  const x = a.x + (b.x - a.x) * t,
+    y = a.y + (b.y - a.y) * t;
+  let under = (t < 0.5 ? a : b).under;
+  if (path.crossing && !!a.under !== !!b.under) {
+    // At an exact boundary the half-open cell determines the deck, even
+    // while walking west or north. This also keeps replans on the same road.
+    const [left, top, right, bottom] = path.crossing;
+    under = x * 500 >= left && x * 500 < right && y * 500 >= top && y * 500 < bottom;
+  }
+  return { x, y, level: b.level, ...(under ? { under: true } : {}) };
 }
 
 export function spawn(map, side, slot) {
@@ -539,4 +627,26 @@ export function clearLine(map, a, b, eye = 64, target = 64, penetration = null) 
     t = next;
   }
   return false;
+}
+
+// Classify only near a ledge or an overlapping passage. Compare adjacent
+// surfaces, not the map-wide average (which would mark entire spawns).
+export function heightCue(map, p) {
+  if (p.under) return -1;
+  const { open, height, bridge } = graphFor(map);
+  const at = (p.level === "lower" ? count : 0) + Math.floor(p.y * size) * size + Math.floor(p.x * size);
+  if (!open[at]) return 0;
+  if (bridge && open[at + count]) return 1;
+  for (const dir of [-1, 1, -size, size]) {
+    let prev = at;
+    for (let d = 1; d <= 6; d++) {
+      const i = at + d * dir;
+      if (!open[i]) break;
+      if (bridge && open[i + count] && Math.abs(height[i] - height[at]) <= 32) return 1;
+      const dz = height[prev] - height[i];
+      if (Math.abs(dz) >= 72) return Math.sign(dz);
+      prev = i;
+    }
+  }
+  return 0;
 }

@@ -1,20 +1,28 @@
 import { createMatchFromSetup, startMatch, stepMatch, simulateEntireMatch } from "../lib/simulation.js";
+import { withClassicTerrain } from "../lib/terrain.js";
 import { ENGINE } from "../lib/preparation.js";
 import { fingerprint, labRow, measure } from "../lib/review.js";
 self.onmessage = async ({ data }) => {
   try {
-    if(data.instant){
-      const {results}=simulateEntireMatch(data.instant);
-      self.postMessage({results});
+    if (data.instant) {
+      const { results } = simulateEntireMatch(data.instant);
+      self.postMessage({ results });
       return;
     }
     if (data.results) {
       const { teamA, teamB, settings, version } = data.results.record;
-      if (version === "4.0.0") {
-        const old = await import("../lib/v4/simulation.js");
-        const replay = old.simulateEntireMatch(old.startMatch(old.createMatchFromSetup(teamA,teamB,settings))).results;
-        if(fingerprint(replay)!==fingerprint(data.results))throw Error("mismatch");
-        self.postMessage({maps: replay.maps.map(({mapName,rounds})=>({mapName,rounds}))});
+      if (version === "4.0.0" || version === "5.0.0") {
+        const old =
+          version === "4.0.0"
+            ? await import("../lib/v4/simulation.js")
+            : { simulateEntireMatch, startMatch, createMatchFromSetup };
+        const replay = withClassicTerrain(
+          () =>
+            old.simulateEntireMatch(old.startMatch(old.createMatchFromSetup(teamA, teamB, settings))).results,
+        );
+        if (fingerprint(replay) !== fingerprint(data.results)) throw Error("mismatch");
+        for (const map of replay.maps) for (const round of map.rounds) round.classic = true;
+        self.postMessage({ maps: replay.maps.map(({ mapName, rounds }) => ({ mapName, rounds })) });
         return;
       }
       if (version !== ENGINE) throw Error("version");
