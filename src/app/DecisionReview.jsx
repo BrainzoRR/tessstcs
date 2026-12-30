@@ -13,6 +13,21 @@ export function readLabel(read, ru) {
 }
 
 const groups = {
+  pairSwing: "pair",
+  lateSwing: "pair",
+  crossfire: "pair",
+  doublePeek: "pair",
+  guardReload: "pair",
+  tradeRun: "pair",
+  flashSwing: "pair",
+  isolate: "angle",
+  scopeLine: "angle",
+  flank: "angle",
+  missedAngle: "angle",
+  panic: "angle",
+  fakePlant: "sound",
+  boost: "pair",
+  jump: "angle",
   heard: "sound",
   fakeSteps: "sound",
   shoulder: "angle",
@@ -22,8 +37,29 @@ const groups = {
   swingCall: "call",
   redirect: "call",
 };
-const options = { call: ["Капитан", "Captain"], sound: ["Звук", "Sound"], angle: ["Углы", "Angles"] };
+const options = {
+  pair: ["Связки", "Pairs"],
+  call: ["Капитан", "Captain"],
+  sound: ["Звук", "Sound"],
+  angle: ["Углы", "Angles"],
+};
 const labels = {
+  pairSwing: ["Парный выход", "Paired peek"],
+  lateSwing: ["Опоздал на выход", "Late peek"],
+  crossfire: ["Перекрёстный огонь", "Crossfire"],
+  doublePeek: ["Двойной пик", "Double peek"],
+  guardReload: ["Прикрытие перезарядки", "Cover reload"],
+  tradeRun: ["Выход на размен", "Trade attempt"],
+  flashSwing: ["Выход под флешку", "Flash peek"],
+  isolate: ["Изолирует дуэль", "Isolate duel"],
+  scopeLine: ["Занимает линию AWP", "Take AWP line"],
+  flank: ["Проверяет спину", "Flank check"],
+  missedAngle: ["Пропустил угол", "Missed angle"],
+  panic: ["Нервничает в клатче", "Clutch nerves"],
+  fakePlant: ["Ложная установка", "Fake plant"],
+  plant: ["Звук установки", "Plant sound"],
+  boost: ["Подсадка", "Boost"],
+  jump: ["Прыжок", "Jump"],
   step: ["Шаги", "Steps"],
   land: ["Приземление", "Landing"],
   reload: ["Перезарядка", "Reload"],
@@ -69,7 +105,8 @@ export function DecisionReview({ round, ru, at, jump }) {
     return [
       labels[e.kind][lang],
       e.lane,
-      e.to && players.get(e.to)?.name,
+      (e.to || e.base) && players.get(e.to ?? e.base)?.name,
+      e.top && !e.cancelled && (ru ? "на ящик" : "onto box"),
       e.kind === "preAim" && "№" + e.side,
     ]
       .filter(Boolean)

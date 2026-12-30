@@ -1,3 +1,4 @@
+import { auditRound } from "../src/lib/audit.js";
 import { activeSmoke, library } from "../src/lib/lineups.js";
 import { MAP_POOL, RESERVE_MAPS, ROLES, createMatchFromSetup, simulateRound } from "../src/lib/simulation.js";
 
@@ -146,7 +147,18 @@ for (let i = 0; i < rounds; i++) {
   if (kills.length) r.first.push(kills[0].elapsed);
   if (s.plantedAt) r.plants.push(s.plantedAt);
   if (s.timeline.some((e, i, list) => i && e.elapsed < list[i - 1].elapsed)) invalid++;
-  const { tracks } = buildMovement(s);
+  const movement = buildMovement(s);
+  const { tracks } = movement;
+  if (args.includes("--audit")) {
+    for (const issue of auditRound(s, movement)) {
+      if (issue.warning) {
+        combat.warnings = (combat.warnings ?? 0) + 1;
+      } else {
+        if (invalid < 10) console.error(s.mapName, i, issue);
+        invalid++;
+      }
+    }
+  }
   const smoke = s.timeline.filter((e) => e.kind === "smoke");
   const clouds = (at) => smoke.filter((e) => activeSmoke(e, at));
   for (const e of s.timeline) {

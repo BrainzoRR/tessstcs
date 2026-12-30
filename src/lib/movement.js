@@ -261,6 +261,19 @@ export function buildMovement(round) {
 }
 
 export function raisedPoint(p, event, at) {
+  if (event?.top && at >= event.at && at <= event.end) {
+    if (at === event.end) return event.from;
+    if (at >= event.up && at <= event.down) return event.top;
+    const t = Math.max(0, Math.min(1, Math.min(at - event.at, event.cancelled ? 1 : event.end - at) / 0.5));
+    const k = Math.max(0, t * 2 - 1);
+    const { from, top } = event;
+    return {
+      ...from,
+      x: from.x + (top.x - from.x) * k,
+      y: from.y + (top.y - from.y) * k,
+      lift: event.rise * Math.min(1, 4 * t * (1 - t) + t * t) + k * (event.height - event.rise),
+    };
+  }
   const t = (at - (event?.at ?? 0)) / 0.75;
   const height =
     event && event.at <= at && at < event.end

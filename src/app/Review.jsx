@@ -1,3 +1,4 @@
+import { MatchInsights, RoundAudit } from "./MatchInsights";
 import { DecisionReview } from "./DecisionReview";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Observer } from "./Observer";
@@ -360,20 +361,21 @@ export function Lab({ teams, ru }) {
     </section>
   );
 }
-export function Film({ round, ru, clock }) {
+export function Film({ round, ru, clock, vision }) {
   const movement = useMemo(() => buildMovement(round), [round]);
   return (
     <div className="flex flex-wrap justify-center gap-2">
       {Object.entries(RADAR_ASSETS[round.mapName]).map(([level, src]) => (
         <div key={level} className="relative aspect-square w-full max-w-[500px] flex-1 bg-[#08121e]">
           <img src={src} alt={level} className="absolute inset-0 w-full" />
-          <Observer motion={{ round, movement, clock }} frame={frame} view={view} level={level} />
+          <Observer motion={{ round, movement, clock, vision }} frame={frame} view={view} level={level} />
         </div>
       ))}
     </div>
   );
 }
 function Playback({ maps, ru }) {
+  const [vision,setVision]=useState("");
   const [map, setMap] = useState(0),
     [round, setRound] = useState(0),
     [play, setPlay] = useState(true),
@@ -458,7 +460,15 @@ function Playback({ maps, ru }) {
         value={Math.min(at, r.endedAt)}
         onChange={(e) => seek(+e.target.value)}
       />
-      <Film clock={clock} round={r} ru={ru} />
+      <div className="insight-controls">
+        <select value={vision} aria-label={ru?"Обзор повтора":"Replay vision"} onChange={e=>setVision(e.target.value)}>
+          <option value="">{ru?"Все игроки":"All players"}</option>
+          {Object.values(r.startLoadouts).flat().map(p=><option key={p.id} value={"p/"+p.id}>{p.nickname} · POV</option>)}
+        </select>
+        {vision&&<small>{ru?"Линия — прицел · ≈ звук · ? последняя известная позиция":"Line — aim · ≈ sound · ? last known position"}</small>}
+      </div>
+      <Film clock={clock} round={r} ru={ru} vision={vision} />
+      <RoundAudit round={r} ru={ru} jump={t=>{setPlay(false);seek(t)}} />
       <DecisionReview round={r} ru={ru} at={at} jump={t=>{setPlay(false);seek(t)}} />
       <small>
         {kills.map((e) => e.killerNickname + " [" + e.weaponLabel + "] " + e.victimNickname).join(" · ") ||
@@ -502,7 +512,7 @@ export function Review({ results, ru }) {
         <b>
           {ru ? "Протокол серии" : "Series record"} · v{record.version}
         </b>
-        {[ENGINE,"6.0.0","5.0.0","4.0.0"].includes(record.version) && (
+        {[ENGINE,"7.0.0","6.0.0","5.0.0","4.0.0"].includes(record.version) && (
           <button disabled={busy} onClick={load}>
             {busy
               ? ru
@@ -538,7 +548,10 @@ export function Review({ results, ru }) {
           </article>
         ))}
       </details>
-      {![ENGINE,"6.0.0","5.0.0","4.0.0"].includes(record.version) && (
+      {results.maps?.length > 0 && results.maps.every((m) =>
+        m.rounds?.every((r) => r.playerRoundStats && r.sides && r.timeline)
+      ) && <MatchInsights results={results} ru={ru} />}
+      {![ENGINE,"7.0.0","6.0.0","5.0.0","4.0.0"].includes(record.version) && (
         <p>{ru ? "Для повтора нужна исходная версия движка" : "Original engine version required"}</p>
       )}
       {error && (
