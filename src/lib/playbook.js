@@ -9,6 +9,13 @@ export function bookOf(person) {
     ["all", ...maps].filter((m) => calls.includes(b?.[m]) && b[m] !== "auto").map((m) => [m, b[m]]),
   );
 }
+export function archetype(p){
+  if(p.role==="AWPer")return p.entry>p.gameSense?"Opener":"Sentinel";
+  if(p.role==="Lurker")return "Flanker";
+  if(p.role==="Entry Fragger" || p.entry>Math.max(p.gameSense,p.utility)+6)return "Opener";
+  if(p.role==="Support" || p.utility>p.aim+4)return "Facilitator";
+  return p.gameSense>p.aim?"Sentinel":"Trader";
+}
 export function traits(p) {
   const reaction = Number.isFinite(p.reaction)
     ? Math.max(0, Math.min(100, p.reaction))
@@ -17,6 +24,7 @@ export function traits(p) {
     { bold: 1, patient: -1, balanced: 0 }[p.style] ??
     (p.role === "Entry Fragger" ? 0.75 : p.role === "Lurker" || p.role === "AWPer" ? -0.55 : 0);
   return {
+    profile:archetype(p),
     reaction,
     aggression,
     discipline: (p.consistency + p.gameSense) / 200,

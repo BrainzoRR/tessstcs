@@ -1,7 +1,7 @@
 import { counterPlan, ENGINE } from "./preparation.js";
 import {styles, bookOf,combineCalls,adjustPlan,callWeight} from "./playbook.js";
 import {volley} from "./gunplay.js";
-import {sightline} from "./contacts.js";
+import {sightline,MAP_ZONES} from "./contacts.js";
 import { assignLanes, tempo } from "./tempo.js";
 import { playBattle } from "./battle.js";
 import { estimateBuy, planBuy, heroBuyer, reserveDrops, forecastBuy, prepareMind, settleMind } from "./teamModel.js";
@@ -1592,7 +1592,7 @@ export function createMatchFromSetup(teamAInput, teamBInput, settings = {}) {
   result.record=JSON.parse(JSON.stringify({version:ENGINE,teamA:clean(teamAInput),teamB:clean(teamBInput),settings:{
     seed:rng.seed,format:result.format,matchDate:result.tournament.matchDate,stage:result.tournament.stage,
     tournamentName:result.tournament.name,eventType:result.tournament.eventType,
-    singleMap:settings.singleMap,reserveFor:settings.reserveFor,reports:settings.reports
+    competition:settings.competition,singleMap:settings.singleMap,reserveFor:settings.reserveFor,reports:settings.reports
   }}));
   return result;
 }
@@ -2126,7 +2126,7 @@ function resolveDuelEvent({
 }) {
   const winnerTeam=teamStates[winnerTeamKey], loserTeam=teamStates[loserTeamKey];
   const zone = angle[loserTeam.side], killerZone = angle[winnerTeam.side];
-  const weapon = shot.grenade?{label:shot.grenade.toUpperCase(),killReward:300}:getWeapon(winner.roundLoadout.weaponId);
+  const weapon = shot.grenade?{label:shot.grenade.toUpperCase(),killReward:300}:getWeapon(shot.weapon??winner.roundLoadout.weaponId);
   const headshot = shot.part==="head";
   const damage = shot.damage;
   loser.alive = false;
@@ -2202,10 +2202,10 @@ function resolveDuelEvent({
         site,
         damage,
         hitPart: shot.part,
-        collateral: Boolean(shot.collateral),
+        collateral: Boolean(shot.collateral),...(shot.throughCover?{throughCover:true}:{}),
         flashAssistId: flashSupport?.id !== winner.id ? flashSupport?.id ?? null : null,
         phase,
-        weaponLabel: weapon.label, ...(shot.grenade?{grenadeKill:shot.grenade,thrownAt:shot.thrownAt}:{}),
+        weaponLabel: weapon.label, ...(shot.smoke?{throughSmoke:true}:{}), ...(shot.grenade?{grenadeKill:shot.grenade,thrownAt:shot.thrownAt}:{}),
       },
     }
   );
@@ -2262,6 +2262,7 @@ function buildPlayerPanel(player) {
     helmet: player.roundLoadout.helmet,
     defuseKit: player.roundLoadout.defuseKit,
     utilityCount: player.roundLoadout.utilityItems.length,
+    grenades: [...player.roundLoadout.utilityItems],
     confidence: round(player.confidence ?? 0, 2) || 0,
     hp: player.hp,
     alive: player.alive,
@@ -2431,7 +2432,7 @@ function simulateRoundInternal(teamAStateInput, teamBStateInput, mapName, econom
   const strategy = chooseStrategy(mapName, teamStates[tKey], timing.shareA,attack);
   if(strategy.id==="fake" && attack.double)strategy.label="double "+strategy.label;
   let elapsed = 1;
-  const plantSite =
+  let plantSite =
     strategy.id === "fake"
       ? oppositeSite(strategy.site)
       : strategy.site === "Mid"
@@ -2497,6 +2498,14 @@ function simulateRoundInternal(teamAStateInput, teamBStateInput, mapName, econom
     const rotator=teamStates[ctKey].players.find(p=>lanes[p.id]==="Mid");
     if(rotator)lanes[rotator.id]=defense.stack;
   }
+  for(const key of [tKey,ctKey]){
+    const state=teamStates[key];
+    for(const p of state.players){
+      const choice=p.positions?.[mapName]?.[state.side];
+      const lane=["A","B","Mid"].find(l=>choice===l || MAP_ZONES[mapName]?.[l]?.some(z=>choice===l+"/"+z));
+      if(lane) lanes[p.id]=lane;
+    }
+  }
   const probe = ["split","midControl"].includes(strategy.id) ? "Mid" : strategy.site;
   const emit = (at, kind, label, meta) => {
     elapsedLog(logs,at,label,kind,{timeline,snapshot:buildPlaybackSnapshot(teamStates),meta});
@@ -2513,13 +2522,13 @@ function simulateRoundInternal(teamAStateInput, teamBStateInput, mapName, econom
       roundFlags[thrower.id].damage+=damage;
       if(player.hp>0){
         if(damage>=26)roundFlags[player.id].damager=thrower;
-        emit(at,"damage",thrower.nickname+" · "+event.grenade+" −"+damage,{actorId:thrower.id,victimId:player.id,damage,fireDamage:event.grenade!=="he",utilityHit:event.grenade});
+        emit(at,"damage",thrower.nickname+" · "+(event.grenade??event.weapon)+" −"+damage,{actorId:thrower.id,victimId:player.id,damage,...(event.smoke?{throughSmoke:true,gunHit:true,weaponLabel:event.weapon}:{fireDamage:event.grenade!=="he",utilityHit:event.grenade})});
         return null;
       }
       elapsed=at;
       const seeds=actor.ct?{T:other.pos,CT:event.origin}:{T:event.origin,CT:other.pos};
       const death=resolveDuelEvent({winner:thrower,loser:player,winnerTeamKey:actor.team,loserTeamKey:other.team,teamStates,
-        shot:{damage,grenade:event.grenade,thrownAt:event.thrownAt,part:"blast"},phase:"utility",range:"mid",...sightline(mapName,seeds.T,seeds.CT),seeds,
+        shot:event.smoke?{damage,smoke:true,part:"chest",weapon:event.weapon}:{damage,grenade:event.grenade,thrownAt:event.thrownAt,part:"blast"},phase:event.smoke?"prefire":"utility",range:"mid",...sightline(mapName,seeds.T,seeds.CT),seeds,
         logs,elapsed,roundFlags,firstKillTaken:!!lastDeath,flashSupport:at<=other.blindUntil?other.flasher:null,
         lastDeath,tacticalPenalty,timeline});
       maybeClutch(tKey,ctKey);maybeClutch(ctKey,tKey);
@@ -2553,7 +2562,7 @@ function simulateRoundInternal(teamAStateInput, teamBStateInput, mapName, econom
         flag.hurtBy.set(p,(flag.hurtBy.get(p)??0)+d);
         if(flag.hurtBy.get(p)>=26 && v.hp>0)flag.damager=p;
         if(v.hp>0){
-          emit(at,"damage",p.nickname+" → "+v.nickname+" −"+d,{actorId:p.id,victimId:v.id,damage:d,hitPart:shot.part,weaponLabel:p.roundLoadout.weaponLabel,gunHit:true});
+          emit(at,"damage",p.nickname+" → "+v.nickname+" −"+d,{actorId:p.id,victimId:v.id,damage:d,hitPart:shot.part,weaponLabel:getWeapon(shot.weapon).label,gunHit:true});
           return false;
         }
         const pair=bot.ct?[other,bot]:[bot,other];
@@ -2608,6 +2617,7 @@ function simulateRoundInternal(teamAStateInput, teamBStateInput, mapName, econom
     }
   }
 
+  plantSite=battle.target;
   const pickups=battle.pickups;
   // Only confirmed plants and witnessed attacks teach the defense a site.
   const observed=plantedAt?plantSite:timeline.findLast(e=>e.kind==="kill" && e.site===plantSite)?.site;

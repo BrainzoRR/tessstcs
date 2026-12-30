@@ -42,7 +42,33 @@ export function loadGun(id) {
   };
 }
 export function serviceGun(bot, at, actions) {
+  // Draw only while under pressure. The primary remains in inventory.
+  if (bot.primary && !bot.engaged && at - bot.gun.last > 1 && at > bot.gun.next) {
+    bot.pistol = bot.gun;
+    bot.gun = bot.primary;
+    bot.primary = null;
+    bot.gun.next = at + 0.65;
+    actions.push({ id: bot.id, kind: "draw", weapon: bot.gun.id, rounds: bot.gun.rounds, at });
+  }
   const g = bot.gun;
+  if (
+    !g.rounds &&
+    bot.engaged &&
+    !bot.primary &&
+    g.capacity !== undefined &&
+    data[g.id] &&
+    !["GLOCK", "USP", "P250", "TEC9", "FIVESEVEN", "DEAGLE"].includes(g.id)
+  ) {
+    const pistol = bot.pistol ?? loadGun(bot.ct ? "USP" : "GLOCK");
+    if (pistol.rounds > 0) {
+      bot.primary = g;
+      bot.gun = pistol;
+      pistol.next = at + 0.55;
+      pistol.last = at;
+      actions.push({ id: bot.id, kind: "draw", weapon: pistol.id, rounds: pistol.rounds, at });
+      return;
+    }
+  }
   if (g.reload && at >= g.reload) {
     const n = Math.min(g.capacity - g.rounds, g.reserve);
     g.rounds += n;
@@ -63,11 +89,17 @@ export function serviceGun(bot, at, actions) {
     });
   }
 }
-export function acquisition(bot, edge, at) {
-  const t = traits(bot.p);
+export function acquisition(bot, edge, at, enemy) {
+  const t = bot.traits ?? traits(bot.p);
+  const yaw = enemy ? Math.atan2(enemy.pos.y - bot.pos.y, enemy.pos.x - bot.pos.x) : 0;
+  const turn = enemy && bot.facing ? Math.acos(Math.cos(yaw - bot.facing.yaw)) : 0;
+  const pivot = turn / (7 + t.reaction * 0.07);
+  const familiarity = bot.stage === "deploy" ? (bot.practice ?? 0) * 0.006 : 0;
   return Math.max(
     0.11,
-    0.405 -
+    0.39 +
+      pivot -
+      familiarity -
       0.0025 * t.reaction +
       (bot.leg?.pace > bot.speed * 0.58 ? 0.125 : 0) +
       (bot.gun.id === "AWP" ? (bot.leg?.pace > 0.4 * bot.speed ? 0.21 : 0.035) : 0) -
@@ -92,8 +124,9 @@ export function damageAt(g, part, loadout, gap) {
 }
 export function hitPart(map, bot, target, gap, skill, when, moving) {
   const g = bot.gun;
+  g.throughCover = false;
   const awp = g.id === "AWP",
-    smg = bot.p.roundLoadout.weaponType === "smg";
+    smg = !bot.primary && bot.p.roundLoadout.weaponType === "smg";
   const blind = when < (bot.blindUntil ?? 0);
   const recoil = Math.min(0.36, Math.max(0, g.chain - 1) * 0.041) * (1.36 - bot.p.aim / 155);
   const accuracy =
@@ -101,6 +134,7 @@ export function hitPart(map, bot, target, gap, skill, when, moving) {
     skill * 0.18 -
     gap * (awp ? 0.0008 : smg ? 0.0036 : 0.0021) -
     recoil -
+    (g.chain > 2 && when < bot.transferUntil ? 0.04 : 0) -
     (moving ? (smg ? 0.09 : 0.26) : 0);
   if (random() > Math.max(0.04, Math.min(0.94, accuracy)) * (blind ? 0.09 : 1)) return null;
   const roll = random();
@@ -113,7 +147,12 @@ export function hitPart(map, bot, target, gap, skill, when, moving) {
           ? "arms"
           : "legs";
   const height = { head: 64, chest: 44, arms: 40, legs: 19 }[part];
-  return clearLine(map, bot.pos, target.pos, 64, height) ? part : null;
+  if (clearLine(map, bot.pos, target.pos, 64, height)) return part;
+  if (g.pen < 0.7 || (g.capacity <= 20 && !awp) || !clearLine(map, bot.pos, target.pos)) return null;
+  const ray = { length: gap, max: awp ? 8 : 4, used: 0 };
+  if (!clearLine(map, bot.pos, target.pos, 64, height, ray) || !ray.used) return null;
+  g.throughCover = true;
+  return part;
 }
 // Process BOTH schedules in chronological order within each simulation tick.
 // No late bullet can fire after its shooter died. Surviving actors keep their magazine.
@@ -149,7 +188,13 @@ export function volley({ map, t, ct, burst, at, skills, actions, impact }) {
       weapon: g.id,
       rounds: g.rounds,
       part,
-      damage: part ? Math.min(target.p.hp, damageAt(g, part, target.p.roundLoadout, gap)) : 0,
+      throughCover: g.throughCover,
+      damage: part
+        ? Math.min(
+            target.p.hp,
+            Math.ceil(damageAt(g, part, target.p.roundLoadout, gap) * (g.throughCover ? 0.42 : 1)),
+          )
+        : 0,
     };
     actions.push(shot);
     if (part && impact(bot, target, shot)) return true;

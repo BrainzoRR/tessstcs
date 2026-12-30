@@ -133,7 +133,7 @@ export function Lab({ teams, ru }) {
   useEffect(() => () => work.current?.terminate(), []);
   const lines = library(map).filter((a) => a.grenade === grenade);
   const l = lines[index] ?? lines[0],
-    source = demos[map]?.source;
+    source = l?.source ?? demos[map]?.source;
   function stop() {
     work.current?.terminate();
     setBusy(false);
@@ -376,6 +376,7 @@ function Playback({ maps, ru }) {
   const [map, setMap] = useState(0),
     [round, setRound] = useState(0),
     [play, setPlay] = useState(true),
+    [montage,setMontage]=useState(false),
     [speed, rate] = useState(4),
     [at, setAt] = useState(0);
   const clock = useRef(0),
@@ -385,8 +386,10 @@ function Playback({ maps, ru }) {
     clock.current = t;
     setAt(t);
   }
-  function jump(i, j) {
-    seek(0);
+  function jump(i,j,highlights=false){
+    setMontage(highlights);
+    const item=maps[i].rounds[j];
+    seek(highlights?Math.max(0,(item.timeline.findLast(e=>e.kind==="kill")?.elapsed??item.endedAt)-10):0);
     setMap(i);
     setRound(j);
   }
@@ -398,7 +401,10 @@ function Playback({ maps, ru }) {
       const t = clock.current + ((now - last) * speed) / 1000;
       last = now;
       if (t >= r.endedAt + 1.5) {
-        if (round + 1 < list.length) jump(map, round + 1);
+        if(montage){
+          if(map+1<maps.length)jump(map+1,bestRound(maps[map+1].rounds),true);
+          else {setPlay(false);setMontage(false)}
+        }else if (round + 1 < list.length) jump(map, round + 1);
         else if (map + 1 < maps.length) jump(map + 1, 0);
         else {
           seek(r.endedAt);
@@ -407,7 +413,7 @@ function Playback({ maps, ru }) {
       } else seek(t);
     }, 60);
     return () => clearInterval(timer);
-  }, [play, r, round, map, speed, list, maps]);
+  }, [play, r, round, map, speed, list, maps,montage]);
   const kills = r.timeline.filter((e) => e.kind === "kill" && e.elapsed <= at);
   const score = at >= r.endedAt ? r.scoreAfter : r.scoreBefore;
   return (
@@ -427,6 +433,7 @@ function Playback({ maps, ru }) {
             </option>
           ))}
         </select>
+        <button aria-pressed={montage} onClick={()=>{jump(0,bestRound(maps[0].rounds),true);setPlay(true)}}>{ru?"Хайлайты серии":"Series highlights"}</button>
         <button onClick={() => jump(map, bestRound(list))}>{ru ? "Лучший раунд" : "Best round"}</button>
         <button onClick={() => setPlay(!play)}>{play ? "Ⅱ" : "▶"}</button>
         <select aria-label="Replay speed" value={speed} onChange={(e) => rate(+e.target.value)}>
@@ -493,7 +500,7 @@ export function Review({ results, ru }) {
         <b>
           {ru ? "Протокол серии" : "Series record"} · v{record.version}
         </b>
-        {record.version === ENGINE && (
+        {[ENGINE,"4.0.0"].includes(record.version) && (
           <button disabled={busy} onClick={load}>
             {busy
               ? ru
@@ -529,7 +536,7 @@ export function Review({ results, ru }) {
           </article>
         ))}
       </details>
-      {record.version !== ENGINE && (
+      {![ENGINE,"4.0.0"].includes(record.version) && (
         <p>{ru ? "Для повтора нужна исходная версия движка" : "Original engine version required"}</p>
       )}
       {error && (

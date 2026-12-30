@@ -10,6 +10,7 @@ import {
   walk,
 } from "./navigation.js";
 
+import { MAP_ZONES } from "./contacts.js";
 import { random } from "./simulationRandom.js";
 
 export const step = 0.25;
@@ -54,13 +55,26 @@ export function formation(map, teams, lanes, target, opening, executeAt, probe) 
       // Stage on the safe side of each entrance before calling the peek.
       if (map === "Nuke" || (!ct && ["Inferno", "Ancient", "Anubis"].includes(map))) {
         const path = route(map, start, anchor);
-        anchor = nearestLane(map, walk(path, Math.max(0, path.length - (map === "Nuke" ? 35 : 17))));
+        anchor = nearestLane(
+          map,
+          walk(path, Math.max(0, path.length - (map === "Nuke" ? (ct ? 35 : 53) : 17))),
+        );
       }
       // A ramp defender and a lower-site anchor cover different floors.
       // Both assignments are fixed before the T call and can rotate on info.
       if (map === "Nuke" && ct) {
         if (lane === "B") anchor = nearestLane(map, rank ? point([284, 184]) : point([298, 260], "lower"));
         if (lane === "A") anchor = nearestLane(map, rank ? point([294, 275]) : point([267, 241]));
+      }
+      const assignment = p.positions?.[map]?.[state.side];
+      const assigned =
+        assignment === lane || MAP_ZONES[map]?.[lane]?.some((z) => assignment === lane + "/" + z);
+      if (assigned && assignment !== lane) {
+        const goal = nearestLane(map, location(map, assignment.slice(lane.length + 1), lane, p.id));
+        const approach = route(map, start, goal);
+        // Keep T staging points on the approach until the execute call.
+        const limit = route(map, start, nearestLane(map, point(layout[lane][0]))).length + 18;
+        anchor = ct ? goal : walk(approach, Math.min(limit, approach.length));
       }
       const hold = offset(map, site, 30 + random() * 23, angle + (ct ? Math.PI : 0));
       const support = offset(map, site, 14 + rank * 3, slot * 2.4 + (ct ? Math.PI : 0));
@@ -89,6 +103,8 @@ export function formation(map, teams, lanes, target, opening, executeAt, probe) 
         start,
         pos: start,
         anchor,
+        assigned,
+        practice: state.team.report?.experience?.[[p.id, map, state.side].join("/")] ?? 0,
         hold,
         support,
         release: executeAt + lag + (ct && lane !== target && map === "Overpass" ? 5 : 0),
@@ -106,7 +122,7 @@ export function formation(map, teams, lanes, target, opening, executeAt, probe) 
   for (const ct of [true, false]) {
     // A defender probes his own lane independently of the T call.
     const lane = ct ? (random() < 0.58 ? "Mid" : random() < 0.5 ? "A" : "B") : probe;
-    const candidates = bots.filter((b) => b.ct === ct && b.lane === lane);
+    const candidates = bots.filter((b) => b.ct === ct && b.lane === lane && !b.assigned);
     const weight = (b) =>
       (b.p.missedPicks >= 2 ? 0.35 : 1) *
       (b.p.role === "Entry Fragger" && !ct ? 2 : 1) *
@@ -136,7 +152,7 @@ export function hold(b) {
 
 export function advance(map, b, at, fire, enemies) {
   if (!b.path || b.offset >= b.path.length) return;
-  const pace = b.pace * (at < b.taggedUntil ? .45 : 1);
+  const pace = b.pace * (at < b.taggedUntil ? 0.45 : 1);
   if (b.leg && b.leg.pace !== pace) hold(b);
   const next = Math.min(
     b.path.length,

@@ -89,6 +89,7 @@ import { buildMovement } from "../lib/movement.js";
 import { streamTime, streamPlan, streamState, duelCamera } from "../lib/stream.js";
 import { RADAR_ASSETS } from "../lib/radarData.js";
 import { spawnInRadarRegion, buildRadarMarkers, getRadarViewBox, normalizeRadarLookupKey, resolveRadarZoneLabel, resolveRadarPosition, isRadarPointInRegion } from "../lib/radar.js";
+import {archiveCache} from "../lib/archiveCache.js";
 import { createArchiveSync, restorePendingHistory, OUTBOX_KEY } from "../lib/archiveSync.js";
 import { validateImport } from "../lib/historyValidation.js";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from "@/components/ui/dialog";
@@ -106,6 +107,9 @@ import {
   sanitizeMatchHistoryEntries,
 } from "@/lib/archiveStats";
 
+import {WeaponIcon,Grenades,Spectator} from "./Arena.jsx";
+import {crowdCue,playCrowd,silenceArena} from "../lib/arena.js";
+import League from "./League.jsx";
 import { slimEntryForSync } from "@/lib/archivePayload.js";
 
 const LOCAL_PREVIEW = process.env.NEXT_PUBLIC_CS2_LOCAL_ONLY === "1";
@@ -116,6 +120,7 @@ const NAV_ITEMS = [
   { id: "match-setup", label: "Match Setup", icon: Sword },
   { id: "live", label: "Live Match", icon: Crosshair },
   { id: "results", label: "Results", icon: Trophy },
+  { id: "league",label:"Tournaments",icon:Trophy },
   { id: "history", label: "History", icon: History },
   { id: "stats", label: "Stats", icon: BarChart3 },
 ];
@@ -124,6 +129,7 @@ const LanguageContext = createContext(null);
 
 const COPY = {
   en: {
+    nav_league:"Tournaments",
     nav_home: "Home",
     nav_teams: "Teams",
     nav_match_setup: "Match Setup",
@@ -174,6 +180,7 @@ const COPY = {
     open_team_manager_short: "Open Team Manager",
   },
   ru: {
+    nav_league:"Турниры",
     nav_home: "Главная",
     nav_teams: "Команды",
     nav_match_setup: "Настройка матча",
@@ -646,7 +653,11 @@ function ensureExactlyOneCaptain(players, captainId) {
   }));
 }
 
-function App() {
+function App(){
+ const event=new URLSearchParams(window.location.search).get("event");
+ return event?<Spectator id={event} local={LOCAL_PREVIEW}/>:<MatchApp/>;
+}
+function MatchApp() {
   const initialSnapshot = useMemo(() => loadStoredSnapshot(), []);
   const [state, dispatch] = useReducer(appReducer, initialSnapshot.state);
   const [matchSetup, setMatchSetup] = useState(initialSnapshot.setup);
@@ -657,6 +668,8 @@ function App() {
   const [liveLayoutMode, setLiveLayoutMode] = useState(initialSnapshot.liveLayoutMode ?? "broadcast");
   const [livePresentationMode, setLivePresentationMode] = useState(initialSnapshot.livePresentationMode ?? "semi");
   const [livePlaybackRate, setLivePlaybackRate] = useState(initialSnapshot.livePlaybackRate ?? 1.25);
+  const [arenaVolume,setArenaVolume]=useState(.65);
+  useEffect(()=>()=>silenceArena(),[arenaVolume,state.activeView]);
   const [soundDesignEnabled, setSoundDesignEnabled] = useState(initialSnapshot.soundDesignEnabled ?? false);
   const [roundPlayback, setRoundPlayback] = useState(null);
   const [teamDraft, setTeamDraft] = useState(
@@ -682,7 +695,7 @@ function App() {
   const progressIntervalRef = useRef(null);
   const roundStartedAtRef = useRef(Date.now());
   const vetoStartTimeoutRef = useRef(null);
-  const instantMatchHandledRef = useRef(null);
+
   const playbackTimersRef = useRef([]);
   const audioContextRef = useRef(null);
   const lastSoundCueRef = useRef(null);
@@ -767,7 +780,8 @@ function App() {
       }
     }
 
-    if(effect(ctx,cue))return;
+    if(options.crowd)void playCrowd(ctx,options.crowd,arenaVolume);
+    if(cue==="crowd" || effect(ctx,cue))return;
     const presets = {
       kill: [
         { frequency: 760, duration: 0.05, type: "triangle", gain: 0.05 },
@@ -810,6 +824,7 @@ function App() {
 
   const handleSoundDesignChange = (nextEnabled) => {
     setSoundDesignEnabled(nextEnabled);
+    if(!nextEnabled)silenceArena();
     if (nextEnabled) {
       void playSoundCue("preview", { force: true });
     }
@@ -830,10 +845,11 @@ function App() {
         Math.max(0, Math.min((roundPlayback?.summary?.timeline?.length ?? 1) - 1, roundPlayback?.frameIndex ?? -1))
       ] ?? null;
 
-    if (!currentEvent) {
+    if (!currentEvent || roundPlayback.frameIndex<0) {
       return;
     }
 
+    const crowd=crowdCue(roundPlayback.summary,roundPlayback.frameIndex);
     const cue =
       currentEvent.bombExploded?"blast":
       currentEvent.gunHit?"shot":
@@ -849,7 +865,7 @@ function App() {
             ? "defuse"
             : currentEvent.kind === "clutch"
               ? "clutch"
-              : null;
+              : crowd?"crowd":null;
 
     if (!cue) {
       return;
@@ -861,7 +877,7 @@ function App() {
     }
 
     lastSoundCueRef.current = cueId;
-    void playSoundCue(cue);
+    void playSoundCue(cue,{crowd});
   }, [soundDesignEnabled, state.activeView, livePresentationMode, roundPlayback]);
 
   useEffect(() => {
@@ -905,6 +921,7 @@ function App() {
 
   useEffect(() => {
     const queue = createArchiveSync({
+      incremental:true,cacheStore:archiveCache,
       initialEntries: historyRef.current, storage: window.localStorage,
       request: (...args) => fetch(...args), slim: slimEntryForSync,
       onMerge: entries => dispatch({ type: "SET_HISTORY", payload: entries }),
@@ -924,7 +941,7 @@ function App() {
     if (initialSnapshot.restoreFailed) return;
     const savedAt = new Date().toISOString();
     try {
-      const snapshot = { snapshotVersion: SNAPSHOT_VERSION, state: { ...state, currentMatch: null, matchHistory: state.matchHistory.map(slimEntryForSync), resultsData: state.resultsData ? slimEntryForSync({ data: state.resultsData }).data : null }, matchSetup, language, siteMode, liveLayoutMode, livePresentationMode, livePlaybackRate, soundDesignEnabled, lastSavedAt: savedAt };
+      const snapshot = { snapshotVersion: SNAPSHOT_VERSION, state: { ...state, currentMatch: null, matchHistory: state.matchHistory.filter(e=>LOCAL_PREVIEW||!e.remoteRevision).map(slimEntryForSync), resultsData: state.resultsData ? slimEntryForSync({ data: state.resultsData }).data : null }, matchSetup, language, siteMode, liveLayoutMode, livePresentationMode, livePlaybackRate, soundDesignEnabled, lastSavedAt: savedAt };
       window.localStorage.setItem(STORAGE_KEY, JSON.stringify(snapshot));
       setLastSavedAt(savedAt);
       setSnapshotError(null);
@@ -1001,24 +1018,26 @@ function App() {
     setRoundProgress(0);
 
     if (!state.currentMatch || state.currentMatch.status !== "live") {
-      instantMatchHandledRef.current = null;
+
       setRoundPlayback(null);
       return undefined;
     }
 
     if (state.currentMatch.speed === "instant") {
-      if (instantMatchHandledRef.current === state.currentMatch.id) {
-        return undefined;
-      }
-      instantMatchHandledRef.current = state.currentMatch.id;
-      try {
-        const finished = simulateEntireMatch(state.currentMatch);
-        dispatch({ type: "FINISH_MATCH", payload: finished });
-        pushToast("Match finished instantly.");
-      } catch (error) {
-        handleMatchRuntimeFailure(error, "Instant simulation recovered after a runtime issue.");
-      }
-      return undefined;
+      let job;
+      const finish=results=>dispatch({type:"FINISH_MATCH",payload:{results}});
+      const fallback=()=>{
+        job?.terminate();
+        try{finish(simulateEntireMatch(state.currentMatch).results)}
+        catch(error){handleMatchRuntimeFailure(error,"Could not simulate this series.")}
+      };
+      try{
+        job=new Worker(new URL("./analysis.worker.js",import.meta.url),{type:"module"});
+        job.onmessage=({data})=>data.error?fallback():finish(data.results);
+        job.onerror=fallback;
+        job.postMessage({instant:state.currentMatch});
+      }catch{fallback()}
+      return ()=>job?.terminate();
     }
 
     const baseSpeed = SPEED_OPTIONS.find((option) => option.id === state.currentMatch.speed)?.intervalMs ?? 5000;
@@ -1191,9 +1210,10 @@ function App() {
     pushToast("Team saved.");
   };
 
-  const handleStartVeto = (stream = false) => {
-    const teamA = state.teams.find((team) => team.id === matchSetup.teamAId);
-    const teamB = state.teams.find((team) => team.id === matchSetup.teamBId);
+  const handleStartVeto = (stream = false, matchSetupOverride=null) => {
+    const setup=matchSetupOverride??matchSetup;
+    const teamA = state.teams.find((team) => team.id === setup.teamAId);
+    const teamB = state.teams.find((team) => team.id === setup.teamBId);
     if (!teamA || !teamB) {
       return;
     }
@@ -1202,9 +1222,9 @@ function App() {
       setLiveLayoutMode("stream");
       setLivePresentationMode("live");
     }
-    const reports=prepareSeries(teamA,teamB,state.matchHistory,matchSetup.matchDate||undefined);
-    const match=createMatchFromSetup(teamA,teamB,{...matchSetup,speed:stream?"live":matchSetup.speed,reports,seed:crypto.randomUUID()});
-    match.id="series4_"+match.rng.seed;
+    const reports=prepareSeries(teamA,teamB,state.matchHistory,setup.matchDate||undefined);
+    const match=createMatchFromSetup(teamA,teamB,{...setup,speed:stream?"live":setup.speed,reports,seed:crypto.randomUUID()});
+    match.id="series4_"+(setup.competition?setup.competition.event.id+"_"+setup.competition.slot:match.rng.seed);
     dispatch({ type: "START_VETO", payload: match });
     pushToast("Veto started.");
   };
@@ -1248,7 +1268,7 @@ function App() {
   };
 
   return (
-    <LanguageContext.Provider value={{ language, setLanguage, t, syncStatus, snapshotError, lastSavedAt, onRetrySync: () => { setSnapshotRetry(value => value + 1); archiveSyncRef.current?.retry(); }, onExport: handleExport, onImport: () => importInputRef.current?.click() }}>
+    <LanguageContext.Provider value={{ arenaVolume,setArenaVolume,language, setLanguage, t, syncStatus, snapshotError, lastSavedAt, onRetrySync: () => { setSnapshotRetry(value => value + 1); archiveSyncRef.current?.retry(); }, onExport: handleExport, onImport: () => importInputRef.current?.click() }}>
       <AppErrorBoundary onRecover={recoverFromRenderCrash} onResetState={resetSavedState}>
         <div className="min-h-screen text-text">{renderApp()}</div>
       </AppErrorBoundary>
@@ -1256,6 +1276,7 @@ function App() {
   );
 
   function renderApp() {
+
     const resolvedCurrentMatch = isRenderableMatch(state.currentMatch) ? state.currentMatch : null;
     const resultsCandidate = recoverResultsData(resolvedCurrentMatch, state.resultsData);
     const resolvedResultsData = isRenderableResultsData(resultsCandidate) ? resultsCandidate : null;
@@ -1311,7 +1332,10 @@ function App() {
                 : "w-[min(1600px,95vw)] px-4 py-6"
           )}
         >
-          <div className="flex-1">
+          <div className="min-w-0 flex-1">
+            {resolvedActiveView==="league" && <League teams={state.teams} history={state.matchHistory} ru={language==="ru"} disabled={!!state.currentMatch}
+              open={e=>dispatch({type:"VIEW_HISTORY_RESULT",payload:e.data})}
+              launch={(event,g,stream)=>handleStartVeto(stream,{...defaultSetup(state.teams),teamAId:g.a,teamBId:g.b,format:g.series,matchDate:g.date,eventType:"LAN",stage:g.stage,tournamentName:event.name,competition:{event,slot:g.slot},speed:"instant",streamMinutes:matchSetup.streamMinutes,streamPalette:matchSetup.streamPalette})}/>}
             {resolvedActiveView === "home" && (
               <HomeView
                 teams={state.teams}
@@ -1434,7 +1458,7 @@ function App() {
               />
             )}
           </div>
-          <aside className={classNames("hidden w-[300px] xl:block", liveFocus && "xl:hidden", phoneLiveMode && "hidden", mobileSite && "xl:hidden")}>
+          <aside className={classNames("hidden w-[300px] xl:block", (liveFocus||resolvedActiveView==="league") && "xl:hidden", phoneLiveMode && "hidden", mobileSite && "xl:hidden")}>
             <SideRail
               selectedTeam={selectedTeam}
               currentMatch={resolvedCurrentMatch}
@@ -2355,6 +2379,7 @@ function PlayerEditorCard({ player, players, onChange, onRemove, onSetCaptain })
         <div>
           <div className="font-display text-2xl text-text">{player.nickname || "New Player"}</div>
           <div className="text-sm text-muted">{player.role}</div>
+          <input type="url" maxLength={500} placeholder={language==="ru"?"Фото для эфира · https://":"Portrait · https://"} className="mt-2 w-full bg-surface rounded-lg p-2 text-sm" value={player.portrait??""} onChange={e=>onChange({...player,portrait:e.target.value})}/>
         </div>
         <div className="flex items-center gap-2">
           <label className="flex items-center gap-2 text-xs uppercase tracking-[0.2em] text-muted">
@@ -4372,6 +4397,7 @@ function StreamFeed({
   const ms = plan ? progress*plan.duration : 0;
   const elapsed = plan ? streamTime(plan,ms) : 0;
   const replay = plan?.decisive && ms>=plan.replayStart && ms<plan.replayEnd;
+  const {arenaVolume,setArenaVolume}=useI18n();
   const palette=palettes[match.streamPalette]??palettes.classic;
   const graph=useMemo(()=>buildExpectancySeries(latestRound,activeMap.mapName),[latestRound,activeMap.mapName]);
   const focus=plan && !vision && latestRound.bursts?.find(b=>elapsed>=b.from-.65 && elapsed<=b.until+.7);
@@ -4444,6 +4470,7 @@ function StreamFeed({
         {plan ? <small>≈ {match.streamMinutes ?? 10} {ru?"мин / карта":"min / map"}</small>
           : <PlaybackSpeedSwitch compact value={playbackRate} onChange={onPlaybackRateChange} />}
         <SoundDesignSwitch enabled={soundDesignEnabled} onToggle={onSoundDesignChange} />
+        {soundDesignEnabled&&<label className="inline-flex items-center gap-1">{ru?"Зал":"Crowd"}<input aria-label="Arena volume" type="range" min="0" max="1" step=".05" className="w-16 accent-emerald-400" value={arenaVolume} onChange={e=>setArenaVolume(+e.target.value)}/></label>}
         {plan&&<select aria-label={ru?"Обзор радара":"Radar vision"} className="cast-output" value={vision} onChange={e=>setVision(e.target.value)}>
           <option value="">{ru?"Все игроки":"All players"}</option>
           <option value="teamA">{match.teamA.tag} · POV</option><option value="teamB">{match.teamB.tag} · POV</option>
@@ -4532,7 +4559,7 @@ function StreamFeed({
         {feed.slice(0, 3).map((kill) => (
           <div className="cast-frag" key={kill.id}>
             <div><b data-side={sides[kill.killerTeamKey]}>{kill.killerNickname}</b>
-              <em>{kill.weaponLabel}{kill.headshot ? " · HS" : ""}</em>
+              <em>{kill.throughSmoke?"SMOKE · ":kill.throughCover?"COVER · ":""}{kill.weaponLabel}{kill.headshot ? " · HS" : ""}</em>
               <b data-side={kill.victimSide}>{kill.victimNickname}</b>
             </div>
             <small>{kill.clock} · {kill.zoneLabel}
@@ -4570,21 +4597,26 @@ function StreamRoster({ data, latest, feed,elapsed,round }) {
       <div className="cast-bank"><b>{team.tag} &nbsp; / &nbsp; {buy}</b><span>{formatMoney(bank)}</span></div>
       {players.map((player,index) => {
         const gun=weaponFrame(round,player.id,elapsed);
+        const image=team.players.find(p=>p.id===player.id)?.portrait;
+        const weapon=gun.weapon==="GLOCK"?"Glock":gun.weapon==="USP"?"USP":player.weaponLabel;
         const kills = feed.filter((kill) => kill.killerId === player.id).length;
         return (
           <div key={player.id} className="cast-player" data-dead={!player.alive} data-hot={latest?.killerId === player.id}>
             {player.alive&&(gun.reload||gun.flash)&&<i className="cast-action" data-flash={gun.flash} style={{width:gun.progress*100+"%"}}/>}
             <div className="cast-row">
+              {typeof image==="string" && /^https:\/\//.test(image)&&<img loading="lazy" referrerPolicy="no-referrer" className="cast-photo" src={image} alt="" onError={e=>e.currentTarget.hidden=true}/>}
               <i className="cast-number">{index+(key==="teamA"?1:6)}</i>
               <strong>{player.nickname}</strong>
               {data.economy?.hero?.[key]===player.id ? <em>HERO</em> :
                 data.economy?.drops?.[key]?.some(d=>d.to===player.id) && <em>↓</em>}
               {kills > 0 && <em>{kills}K</em>}
-              <b>{player.alive ? gun.flash?"FLASH":gun.reload?"RELOAD":player.weaponLabel+(gun.rounds!=null?" · "+gun.rounds:"") : <Skull size={18} />}</b>
+              {player.alive&&<WeaponIcon id={weapon}/>}
+              <b>{player.alive ? gun.flash?"FLASH":gun.reload?"RELOAD":weapon+(gun.rounds!=null?" · "+gun.rounds:"") : <Skull size={18} />}</b>
             </div>
             <div className="cast-details">
               <span>{team.players.find((p) => p.id === player.id)?.isCaptain ? "★ " : ""}{shortRoleLabel(player.role)}</span>
               <span>{player.kills} / {player.deaths}</span>
+              {player.alive&&<Grenades round={round} player={player} elapsed={elapsed} team={key}/>}
               {Math.abs(player.confidence)>.2 && <span style={{color:player.confidence>0?"#6ce6bd":"#ff9484"}}>{player.confidence>0?"▲":"▼"}</span>}
               {player.alive && player.armor && <Shield size={14} fill={player.helmet ? "currentColor" : "none"} />}
               {player.alive && player.defuseKit && <span>KIT</span>}

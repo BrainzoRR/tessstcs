@@ -100,6 +100,7 @@ const combat = {
   grenadeKills: 0,
   holes: 0,
   prefires: 0,
+  smokeKills:0,
   badThrows: 0,
   blindShots: 0,
 };
@@ -204,6 +205,13 @@ for (let i = 0; i < rounds; i++) {
     contacts.kills++;
     if (kill.grenadeKill) {
       combat.grenadeKills++;
+      continue;
+    }
+    if(kill.throughSmoke){
+      const from=positionAt(a,kill.elapsed),to=positionAt(b,kill.elapsed);
+      const shot=s.actions.find(x=>x.kind==="prefire"&&x.smoke&&x.id===a.id&&x.target===b.id&&x.at===kill.elapsed);
+      if(!shot||distance(shot.to,to)>1.7||!canSee(s.mapName,from,to,[])||canSee(s.mapName,from,to,clouds(kill.elapsed)))combat.blindShots++;
+      else combat.smokeKills++;
       continue;
     }
     r.distances.push((distance(kill.killerPositionSeed, kill.victimPositionSeed) * 250) / speed);

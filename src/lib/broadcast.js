@@ -28,6 +28,7 @@ export function weaponFrame(round, id, elapsed) {
   const start = flash?.elapsed ?? last?.at,
     end = flash?.blindUntil ?? last?.end;
   return {
+    weapon:last?.weapon,
     rounds: last?.kind === "reload" && !reload ? last.loaded : last?.rounds,
     flash: !!flash,
     reload,

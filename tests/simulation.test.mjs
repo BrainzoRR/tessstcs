@@ -268,17 +268,21 @@ test("flash assists belong only to the killing side and grenade capacity is four
 
 test("plant-relative bomb deadlines, real defuse durations, and terminal outcomes agree", () => {
   const seen = new Set();
-  for (const kit of [false, true]) {
+  for (const [kit,balanced] of [[false,false],[true,false],[false,true],[true,true]]) {
     const inputs = roundInputs({
       role: kit ? "Support" : "Entry Fragger", gameSense: kit ? 95 : 70,
       utility: kit ? 100 : 0,
     });
     // A stronger retaking side exercises both kit/no-kit completions instead
     // of relying on a very rare fast clean sweep between equal teams.
-    inputs[0].players.forEach((player) => { player.aim = 40; player.entry = 40; });
-    inputs[1].players.forEach((player) => { player.aim = 100; player.entry = 100; });
-    for (let index = 0; index < 180; index += 1) {
-      const result = runRound(`bomb-${kit}-${index}`, inputs);
+    // Equal aim on additional maps exercises explosions as well. A 40 vs 100
+    // aim mismatch on Mirage alone can end all plants before the bomb goes off.
+    if(!balanced){
+      inputs[0].players.forEach((player) => { player.aim = 40; player.entry = 40; });
+      inputs[1].players.forEach((player) => { player.aim = 100; player.entry = 100; });
+    }
+    for (let index = 0; index < (balanced ? 48 : 180); index += 1) {
+      const result = runRound(`bomb-${kit}-${index}`, inputs,balanced ? MAP_POOL[index%MAP_POOL.length] : "Mirage");
       const { summary } = result;
       const tKey = summary.sides.teamA === "T" ? "teamA" : "teamB";
       const ctKey = tKey === "teamA" ? "teamB" : "teamA";
@@ -596,6 +600,12 @@ test("close visible opponents stop for combat and every frag has an unobstructed
       const a=positionAt(shooter,kill.elapsed), b=positionAt(victim,kill.elapsed);
       if(kill.grenadeKill){
         assert.ok(areas.some(e=>e.actorId===kill.killerId&&e.grenade===kill.grenadeKill&&e.elapsed<=kill.elapsed&&kill.elapsed<=e.until&&distance(e.pos,b)<=e.radius&&canSee(map,e.pos,b,[])));
+        continue;
+      }
+      if(kill.throughSmoke){
+        const shot=s.actions.find(x=>x.id===shooter.id && x.target===victim.id && x.kind==="prefire" && x.at===kill.elapsed);
+        assert.ok(shot?.smoke && shot.damage>0 && distance(shot.to,b)<=1.7);
+        assert.ok(canSee(map,a,b,[]) && !canSee(map,a,b,clouds(kill.elapsed)));
         continue;
       }
       assert.ok(canSee(map,a,b,clouds(kill.elapsed)));

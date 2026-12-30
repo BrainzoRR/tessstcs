@@ -161,13 +161,23 @@ export function location(map, zone, site, seed) {
 const size = 125;
 const count = size * size;
 const graphs = new Map();
+// Synchronous A* shares a scratchpad. Tags avoid clearing the grid per search.
+const parents = new Int32Array(count * 2),
+  costs = new Float64Array(count * 2),
+  tags = new Uint32Array(count * 2);
+let search = 0;
+// The grid dimensions cap the rank table. Dynamic arrays allow repeated
+// improvements to a node without imposing a maximum frontier length.
+const frontier = [],
+  priorities = [];
+const heuristic = Float64Array.from({ length: count }, (_, i) => Math.hypot(i % size, Math.floor(i / size)));
 const center = (i, bridge) => ({
   x: ((i % size) + 0.5) / size,
   y: (Math.floor((i % count) / size) + 0.5) / size,
   level: i >= count && !bridge ? "lower" : "upper",
   ...(bridge && i >= count ? { under: true } : {}),
 });
-export const distance = (a, b) => 500 * Math.hypot(a.x - b.x, a.y - b.y);
+export const distance = (a, b) => 500 * Math.sqrt((a.x - b.x) ** 2 + (a.y - b.y) ** 2);
 function graphFor(map) {
   if (graphs.has(map)) return graphs.get(map);
   const bridge = crossings[map];
@@ -300,7 +310,51 @@ function graphFor(map) {
     }
   }
   for (let i = 0; i < open.length; i++) if (!visited[i]) open[i] = 0;
-  const graph = { open, nearest, links, neighbor, height, solid, bridge, cache: new Map() };
+  // Every cell has four cardinal edges, up to four diagonals and one
+  // optional level transition. Only compute the list for visited cells.
+  const edges = new Uint16Array(open.length * 9),
+    degree = new Uint8Array(open.length);
+  const steps = new Float64Array(edges.length),
+    penalty = new Float64Array(open.length);
+  function computeNeighbors(at) {
+    function visit(next, step) {
+      if (!open[next]) return;
+      const i = at * 9 + degree[at]++;
+      edges[i] = next;
+      steps[i] = step;
+      if (!open[next - 1] || !open[next + 1] || !open[next - size] || !open[next + size])
+        penalty[next] = 0.36;
+    }
+    for (const dx of [-1, 1]) {
+      const horizontal = neighbor(at, dx);
+      visit(horizontal, 1);
+      visit(neighbor(at, size * dx), 1);
+      for (const dy of [-size, size]) {
+        const vertical = neighbor(at, dy);
+        if (
+          open[horizontal] &&
+          open[vertical] &&
+          neighbor(vertical, dx) === at + dx + dy &&
+          neighbor(horizontal, dy) === at + dx + dy
+        )
+          visit(at + dx + dy, Math.SQRT2);
+      }
+    }
+    if (links.has(at)) visit(links.get(at), 6);
+  }
+  const graph = {
+    open,
+    nearest,
+    height,
+    solid,
+    bridge,
+    cache: new Map(),
+    degree,
+    edges,
+    steps,
+    penalty,
+    computeNeighbors,
+  };
   graphs.set(map, graph);
   return graph;
 }
@@ -314,62 +368,64 @@ export function nearestLane(map, p) {
 export function route(map, start, end) {
   if (start.level === end.level && !!start.under === !!end.under && distance(start, end) < 0.001)
     return { nodes: [start], lengths: [0], length: 0 };
-  const { open, nearest, links, cache, neighbor, bridge } = graphFor(map);
+  const { open, nearest, cache, bridge, degree, edges, steps, penalty, computeNeighbors } = graphFor(map);
   const from = nearest(start),
     to = nearest(end);
   if (from === undefined || to === undefined) throw new Error("Unreachable floor on " + map);
   const key = from * open.length + to;
   if (!cache.has(key)) {
-    const parent = new Map([[from, from]]);
-    const cost = new Map([[from, 0]]);
-    const queue = [[from, 0]];
+    if (++search > 0xffffffff) {
+      tags.fill(0);
+      search = 1;
+    }
+    tags[from] = search;
+    costs[from] = 0;
+    let length = 1;
+    frontier[0] = from;
+    priorities[0] = 0;
     const tx = to % size,
       ty = Math.floor((to % count) / size);
-    while (queue.length) {
-      const [at] = queue.pop();
+    while (length) {
+      const at = frontier[--length];
       if (at === to) break;
-      const visit = (next, step) => {
-        if (!open[next]) return;
-        const wall = !open[next - 1] || !open[next + 1] || !open[next - size] || !open[next + size];
-        const value = cost.get(at) + step + (wall ? 0.36 : 0);
-        if ((cost.get(next) ?? Infinity) <= value) return;
-        cost.set(next, value);
-        parent.set(next, at);
-        const rank = value + Math.hypot((next % size) - tx, Math.floor((next % count) / size) - ty);
+      if (!degree[at]) computeNeighbors(at);
+      const end = at * 9 + degree[at];
+      for (let j = at * 9; j < end; j++) {
+        const next = edges[j];
+        const value = costs[at] + steps[j] + penalty[next];
+        if (tags[next] === search && costs[next] <= value) continue;
+        tags[next] = search;
+        costs[next] = value;
+        parents[next] = at;
+        const dx = Math.abs((next % size) - tx),
+          dy = Math.abs(Math.floor((next % count) / size) - ty);
+        const rank = value + heuristic[dy * size + dx];
+        // Sorted frontier with a stable tie break. Equal ranks are popped
+        // in insertion order, matching the original route generator.
         let lo = 0,
-          hi = queue.length;
+          hi = length;
         while (lo < hi) {
           const mid = (lo + hi) >> 1;
-          if (queue[mid][1] > rank) lo = mid + 1;
+          if (priorities[mid] > rank) lo = mid + 1;
           else hi = mid;
         }
-        queue.splice(lo, 0, [next, rank]);
-      };
-      for (const dx of [-1, 1]) {
-        const horizontal = neighbor(at, dx);
-        visit(horizontal, 1);
-        visit(neighbor(at, size * dx), 1);
-        for (const dy of [-size, size]) {
-          const vertical = neighbor(at, dy);
-          if (
-            open[horizontal] &&
-            open[vertical] &&
-            neighbor(vertical, dx) === at + dx + dy &&
-            neighbor(horizontal, dy) === at + dx + dy
-          )
-            visit(at + dx + dy, Math.SQRT2);
+        for (let i = length; i > lo; i--) {
+          frontier[i] = frontier[i - 1];
+          priorities[i] = priorities[i - 1];
         }
+        frontier[lo] = next;
+        priorities[lo] = rank;
+        length++;
       }
-      if (links.has(at)) visit(links.get(at), 6);
     }
-    if (!parent.has(to)) throw new Error("Disconnected radar route on " + map);
+    if (tags[to] !== search) throw new Error("Disconnected radar route on " + map);
     const cells = [to];
-    while (cells.at(-1) !== from) cells.push(parent.get(cells.at(-1)));
+    while (cells.at(-1) !== from) cells.push(parents[cells.at(-1)]);
     const path = cells
       .reverse()
       .filter((cell, i, list) => !i || i === list.length - 1 || cell - list[i - 1] !== list[i + 1] - cell)
       .map((i) => center(i, bridge));
-    if (cache.size >= 1500) cache.clear();
+    if (cache.size >= 3000) cache.delete(cache.keys().next().value);
     cache.set(key, path);
   }
   const cells = cache.get(key);
@@ -386,7 +442,8 @@ export function route(map, start, end) {
 export function walk(path, amount) {
   const { nodes, lengths } = path;
   if (amount >= path.length) return nodes.at(-1);
-  const index = lengths.findIndex((d) => d > amount);
+  let index = 0;
+  while (index < lengths.length && lengths[index] <= amount) index++;
   if (index < 1) return nodes[0];
   const a = nodes[index - 1],
     b = nodes[index];
@@ -414,7 +471,7 @@ export function spawn(map, side, slot) {
 
 // Supercover grid traversal. Check BOTH cells on exact corner crossings,
 // including the first and last cell. Eye height is interpolated along the ray.
-export function clearLine(map, a, b, eye = 64, target = 64) {
+export function clearLine(map, a, b, eye = 64, target = 64, penetration = null) {
   if (a.level !== b.level || ![a.x, a.y, b.x, b.y].every((n) => Number.isFinite(n) && n >= 0 && n < 1))
     return false;
   if (a.x > b.x || (a.x === b.x && a.y > b.y)) {
@@ -448,7 +505,13 @@ export function clearLine(map, a, b, eye = 64, target = 64) {
       else if (Math.min(za, zb) < deck + 3) return true;
     }
     const floor = height[i];
-    return Math.min(za, zb) <= floor + (open[i] ? 3 : solid[i]);
+    const low = Math.min(za, zb) - floor;
+    if (low > (open[i] ? 3 : solid[i])) return false;
+    // Only the low, modelled cover pieces qualify. A full-height wall,
+    // a floor or a bridge deck always stops the ray, even for an AWP.
+    if (!penetration || open[i] || low <= 3 || solid[i] > 54) return true;
+    penetration.used += (exit - enter) * penetration.length;
+    return penetration.used > penetration.max;
   }
   const offset = a.level === "lower" ? count : 0;
   // Never trace through another floor when a caller supplies invalid coordinates.

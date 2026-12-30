@@ -1,0 +1,188 @@
+import { distance, nearestLane, route, clearLine, walk } from "./navigation.js";
+import { random } from "../simulationRandom.js";
+
+// Rank locally reachable cover by how much it breaks the last firing line.
+// Never step through a wall to reach a nominally close point.
+export function fallBack(map, b, enemy, at, kind, actions) {
+  if (b.pos.under || at < (b.repeekAt ?? 0)) return false;
+  const yaw = Math.atan2(b.pos.y - enemy.pos.y, b.pos.x - enemy.pos.x);
+  let best,
+    score = -Infinity;
+  for (const angle of [1.32, -1.32, 0.68, -0.68, 0]) {
+    const to = nearestLane(map, {
+      ...b.pos,
+      x: b.pos.x + Math.cos(yaw + angle) * 0.042,
+      y: b.pos.y + Math.sin(yaw + angle) * 0.042,
+    });
+    if (distance(to, b.pos) < 6 || distance(to, b.pos) > 27) continue;
+    const path = route(map, b.pos, to);
+    if (path.length > 31 || path.nodes.some((p) => p.level !== b.pos.level)) continue;
+    const value = (clearLine(map, to, enemy.pos) ? 0 : 50) + distance(to, enemy.pos) - path.length * 0.35;
+    if (value > score) {
+      best = to;
+      score = value;
+    }
+  }
+  if (!best) return false;
+  b.evade = { goal: best, until: at + 1.5, kind, watch: enemy.pos };
+  b.repeekAt = at + 4;
+  actions.push({ at, id: b.id, kind, end: b.evade.until });
+  return true;
+}
+
+export function droppedArms(map, bots, catalog, refresh, emit, actions) {
+  const floor = [],
+    pickups = [];
+  function drop(b, at) {
+    const g = b.gun;
+    if (catalog[g.id].type === "pistol") return;
+    floor.push({ pos: b.pos, from: b.id, at, gun: { ...g, reload: 0, chain: 0 }, owner: b.team });
+    actions.push({ kind: "drop", at, id: b.id, pos: b.pos, weapon: g.id, index: floor.length - 1 });
+  }
+  function seek(b, at, allowHunt) {
+    if (at < b.nextLoot || b.pos.under) return;
+    b.nextLoot = at + 1;
+    const here = catalog[b.gun.id];
+    for (const item of floor) {
+      if (item.taken || item.pos.level !== b.pos.level || item.pos.under || item.from === b.id) continue;
+      const next = catalog[item.gun.id],
+        d = distance(item.pos, b.pos);
+      if (d > 34 || (!item.gun.rounds && !item.gun.reserve)) continue;
+      const upgrade =
+        next.tier > here.tier ||
+        (next.id === "AK47" && here.id === "M4") ||
+        (next.id === "AWP" && b.p.role === "AWPer" && here.id !== "AWP");
+      if (!upgrade && !(d < 8 && allowHunt && item.owner !== b.team && next.tier >= 3)) continue;
+      const path = route(map, b.pos, item.pos);
+      if (path.length > 40) continue;
+      if (d > 7 || path.length > 10 || !clearLine(map, b.pos, item.pos)) {
+        if (upgrade && allowHunt && !b.loot && !bots.some((m) => m.p.alive && m.loot === item)) {
+          b.loot = item;
+          b.lootUntil = at + 2.5;
+        }
+        continue;
+      }
+      if (!upgrade) {
+        // Move the discarded weapon further into a controlled lane once.
+        if (!item.denied) {
+          const toward = route(map, item.pos, b.start);
+          item.pos = walk(toward, Math.min(16, toward.length));
+          item.denied = true;
+          actions.push({ kind: "denyWeapon", at, id: b.id, pos: item.pos, index: floor.indexOf(item) });
+        }
+        continue;
+      }
+      drop(b, at);
+      item.taken = true;
+      b.loot = null;
+      b.gun = { ...item.gun, next: at + 0.8, last: at };
+      b.p.roundLoadout = refresh({ ...b.p.roundLoadout, weaponId: next.id });
+      const info = { player: b.id, from: item.from, weapon: next.id, at };
+      pickups.push(info);
+      actions.push({
+        kind: "pickup",
+        at,
+        id: b.id,
+        index: floor.indexOf(item),
+        rounds: b.gun.rounds,
+        weapon: next.id,
+      });
+      emit(at, "pickup", b.p.nickname + " ↑ " + next.label, {
+        actorId: b.id,
+        from: item.from,
+        weaponLabel: next.label,
+      });
+      break;
+    }
+  }
+  return { drop, seek, pickups };
+}
+export function shootingReport(actions) {
+  const report = {};
+  for (const a of actions) {
+    if (a.kind !== "shot" && a.kind !== "prefire") continue;
+    const entry = (report[a.id] ??= {});
+    const row = (entry[a.weapon] ??= [0, 0, 0]);
+    row[0]++;
+    row[1] += Number(a.damage > 0);
+    row[2] += a.damage;
+  }
+  return report;
+}
+// Compact samples of actual movement, kept separately from live path commands.
+export function recordRoute(b, at) {
+  if (at % 5 !== 0) return;
+  const x = Math.round(b.pos.x * 250),
+    y = Math.round(b.pos.y * 250);
+  b.trace.push(x, y + (b.pos.level === "lower" ? 256 : b.pos.under ? 512 : 0));
+}
+
+export function sweepCorner(map, b, at, actions) {
+  if (!b.path || b.pos.under || b.stage !== "deploy" || b.probed || b.offset < b.path.length || at < 9)
+    return;
+  b.probed = true;
+  if (random() > 0.24 + b.traits.aggression * 0.14 + b.traits.movement * 0.3) return;
+  const angle = Math.atan2(b.watch.y - b.pos.y, b.watch.x - b.pos.x);
+  const yaw = angle + (random() < 0.5 ? 1 : -1) * 0.84;
+  const pos = nearestLane(map, {
+    ...b.pos,
+    x: b.pos.x + 0.019 * Math.cos(yaw),
+    y: b.pos.y + 0.019 * Math.sin(yaw),
+  });
+  const path = route(map, b.pos, pos);
+  if (path.length > 15 || path.length < 4 || pos.level !== b.pos.level) return;
+  b.shoulder = { pos, from: b.pos, end: at + 1.25, turn: at + 0.5 };
+  actions.push({ kind: "shoulder", at, id: b.id, end: at + 1.25 });
+}
+
+import { cover } from "../terrain.js";
+// A short jump check next to a reachable crate, or a supported peek.
+// The two actors have to remain together. Lifts never change the path grid.
+export function highPeek(map, b, bots, actions, at) {
+  if (
+    b.pos.under ||
+    b.probedHigh ||
+    b.stage !== "deploy" ||
+    b.offset < b.path.length ||
+    at < 9 ||
+    b.leg ||
+    b.engaged
+  )
+    return;
+  b.probedHigh = true;
+  const x = b.pos.x * 500,
+    y = b.pos.y * 500;
+  const crate = cover[map + (b.pos.level === "lower" ? "Lower" : "")].find(
+    ([l, t, r, d, h]) => h <= 112 && Math.hypot(Math.max(0, l - x, x - r), Math.max(0, t - y, y - d)) < 13,
+  );
+  if (!crate) return;
+  const mate = bots.find(
+    (a) =>
+      a !== b &&
+      a.team === b.team &&
+      a.p.alive &&
+      !a.leg &&
+      !a.engaged &&
+      !a.lift &&
+      !a.baseFor &&
+      a.pos.level === b.pos.level &&
+      distance(a.pos, b.pos) < 9 &&
+      clearLine(map, a.pos, b.pos),
+  );
+  if (!mate && (crate[4] > 99 || (b.p.gameSense > 70 && b.traits.aggression <= 0))) {
+    b.lift = { kind: "crouch", at, end: at + 1.25, id: b.id, height: -18 };
+    actions.push(b.lift);
+    return;
+  }
+  const event = {
+    kind: mate ? "boost" : "jump",
+    at,
+    end: at + (mate ? 2.5 : 0.75),
+    id: b.id,
+    base: mate?.id ?? null,
+    height: mate ? 67 : 48,
+  };
+  b.lift = event;
+  if (mate) mate.baseFor = event;
+  actions.push(event);
+}
