@@ -2,6 +2,13 @@ import { canSee } from "./movement.js";
 import { distance } from "./navigation.js";
 export function spottedBy(map, view, rows, clouds, time, blind) {
   if (!view) return rows;
+  if (view.startsWith("p/")) {
+    const observer = rows.find(({ t }) => "p/" + t.id === view);
+    if (!observer) return [];
+    return rows.filter(
+      (row) => row.t.team === observer.t.team || individualSight(map, observer, row.p, clouds, time, blind),
+    );
+  }
   const own = rows.filter(({ t }) => t.team === view && !blind?.has(t.id));
   return rows.filter(
     ({ t, p }) =>
@@ -28,7 +35,7 @@ export function weaponFrame(round, id, elapsed) {
   const start = flash?.elapsed ?? last?.at,
     end = flash?.blindUntil ?? last?.end;
   return {
-    weapon:last?.weapon,
+    weapon: last?.weapon,
     rounds: last?.kind === "reload" && !reload ? last.loaded : last?.rounds,
     flash: !!flash,
     reload,
@@ -70,7 +77,8 @@ export function effect(ctx, kind) {
 
 // Never count the current round, including while its replay is visible.
 export function priorClutches(rounds, number, teamKey, player) {
-  let wins = 0, attempts = 0;
+  let wins = 0,
+    attempts = 0;
   if (!player) return "";
   for (const r of rounds ?? []) {
     if (!(r.roundNumber < number)) continue;
@@ -80,4 +88,31 @@ export function priorClutches(rounds, number, teamKey, player) {
     }
   }
   return attempts ? wins + "/" + attempts : "";
+}
+
+export function individualSight(map, observer, p, clouds, time, blind) {
+  if (!observer || blind.has(observer.t.id) || distance(observer.p, p) > 158) return false;
+  const { p: origin, t } = observer;
+  const yaw = t.looks.findLast((a) => a.at <= time)?.yaw;
+  return Math.cos(Math.atan2(p.y - origin.y, p.x - origin.x) - yaw) > 0.18 && canSee(map, origin, p, clouds);
+}
+
+// Rebuild from delivered messages so scrubbing backwards cannot reveal the future.
+export function radarMemory(reports, time, visible, tracks) {
+  const known = new Map();
+  for (let i = reports.length - 1; i >= 0; i--) {
+    const a = reports[i];
+    if (a.at > time) continue;
+    if (time - a.at > 7) break;
+    const sound = a.kind === "heard",
+      key = sound ? "noise/" + a.lane : a.target;
+    if (known.has(key)) continue;
+    const age = time - (a.seen ?? a.at);
+    const hidden =
+      !a.pos ||
+      age >= (sound ? 3 : 7) ||
+      (!sound && (visible.has(key) || tracks.some((t) => t.id === key && t.death <= time)));
+    known.set(key, hidden ? null : { sound, age, pos: a.pos, band: a.band });
+  }
+  return [...known.values()].filter(Boolean);
 }

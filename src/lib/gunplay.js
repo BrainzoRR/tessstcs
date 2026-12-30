@@ -98,10 +98,16 @@ export function acquisition(bot, edge, at, enemy) {
   return Math.max(
     0.11,
     0.39 +
-      pivot -
+      pivot +
+      (bot.style
+        ? (at < bot.panic ? 0.085 : 0) +
+          (at < bot.missedUntil ? 0.075 : 0) -
+          (bot.scoped && !bot.leg && bot.gun.id === "AWP" && turn < 0.35 ? 0.065 : 0) -
+          (at < bot.trade?.until ? 0.045 : 0)
+        : 0) -
       familiarity -
       0.0025 * t.reaction +
-      (bot.leg?.pace > bot.speed * 0.58 ? 0.125 : 0) +
+      (bot.leg?.pace > bot.speed * 0.58 ? (bot.style ? 0.115 - 0.105 * bot.traits.movement : 0.125) : 0) +
       (bot.gun.id === "AWP" ? (bot.leg?.pace > 0.4 * bot.speed ? 0.21 : 0.035) : 0) -
       (at < bot.transferUntil && bot.gun.chain ? 0.11 * t.movement : 0) -
       0.11 * edge +
@@ -122,6 +128,38 @@ export function damageAt(g, part, loadout, gap) {
     ),
   );
 }
+// Residual pitch and yaw after the shooter compensates for each impulse.
+// This is an approximation, not a table copied from a game client.
+export function shotPattern(bot, target, gap, when) {
+  const g = bot.gun,
+    s = bot.style;
+  const smg = g.interval < 0.1,
+    sniper = g.id === "AWP";
+  const single = sniper || g.id === "DEAGLE" || (gap > 89 && s.precision > 0.7 && !smg);
+  const panic = when < bot.panic;
+  const burst = !panic && gap > (smg ? 65 : 41) + s.risk * 18;
+  const limit = single ? 1 : burst ? (gap > 75 ? 3 : 5) : Math.round(7 + 7 * s.risk + (smg ? 4 : 0));
+  const mode = single ? "tap" : burst ? "burst" : "spray";
+  const transfer = g.chain > 0 && g.previous !== target.id;
+  const n = g.chain;
+  const factor =
+    { AK47: 1.16, M4: 0.86, GALIL: 1.04, FAMAS: 0.96, AUG: 0.8, SG553: 1.03 }[g.id] ?? (smg ? 0.78 : 1);
+  const residual = factor * (1.22 - s.control + (panic ? 0.32 : 0));
+  const x = n ? Math.sin(n * 0.86 + factor) * Math.max(0, n - 2) * residual * 0.09 : 0;
+  const y = Math.min(8, n) * residual * 0.12;
+  const penalty = Math.hypot(x, y) * (0.26 + gap * 0.003) + (transfer ? 0.13 * (1.3 - s.precision) : 0);
+  const specialization = sniper
+    ? bot.p.role === "AWPer"
+      ? 0.052
+      : -0.06
+    : smg
+      ? (bot.traits.movement - 0.65) * 0.11
+      : (s.precision - 0.7) * 0.09;
+  g.previous = target.id;
+  g.adjustment = specialization - penalty - (panic ? 0.08 : 0);
+  return { mode, limit, transfer, recoil: [+x.toFixed(3), +y.toFixed(3)] };
+}
+
 export function hitPart(map, bot, target, gap, skill, when, moving) {
   const g = bot.gun;
   g.throughCover = false;
@@ -133,9 +171,15 @@ export function hitPart(map, bot, target, gap, skill, when, moving) {
     (awp ? 0.88 : 0.51) +
     skill * 0.18 -
     gap * (awp ? 0.0008 : smg ? 0.0036 : 0.0021) -
-    recoil -
+    (bot.style ? -g.adjustment : recoil) -
     (g.chain > 2 && when < bot.transferUntil ? 0.04 : 0) -
-    (moving ? (smg ? 0.09 : 0.26) : 0);
+    (moving
+      ? bot.style
+        ? (awp ? 0.59 : smg ? 0.1 : 0.34) * (1.3 - bot.traits.movement * 0.42)
+        : smg
+          ? 0.09
+          : 0.26
+      : 0);
   if (random() > Math.max(0.04, Math.min(0.94, accuracy)) * (blind ? 0.09 : 1)) return null;
   const roll = random();
   const part =
@@ -159,7 +203,8 @@ export function hitPart(map, bot, target, gap, skill, when, moving) {
 export function volley({ map, t, ct, burst, at, skills, actions, impact }) {
   const firing = [t, ct];
   while (true) {
-    const bot = t.gun.next <= ct.gun.next ? t : ct;
+    const bot =
+      burst.passive === t.id ? ct : burst.passive === ct.id ? t : t.gun.next <= ct.gun.next ? t : ct;
     const target = bot === t ? ct : t;
     const g = bot.gun;
     const when = g.next;
@@ -169,19 +214,40 @@ export function volley({ map, t, ct, burst, at, skills, actions, impact }) {
       continue;
     }
     if (when - g.last > (when < bot.transferUntil ? 0.49 : 0.27)) g.chain = 0;
+    if (g.reset) {
+      g.chain = 0;
+      g.reset = false;
+    }
     const gap = distance(t.pos, ct.pos);
     const moving =
-      (when - burst.from < (0.5 - 0.22 * bot.traits?.movement || 0.38) && burst.moving.includes(bot.id)) ||
-      (bot.lift?.kind === "jump" && when < bot.lift.end);
+      (when - burst.from <
+        (bot.style ? 0.34 - 0.2 * bot.traits.movement : 0.5 - 0.22 * bot.traits?.movement || 0.38) &&
+        burst.moving.includes(bot.id)) ||
+      (bot.lift?.kind === "jump" &&
+        when < bot.lift.end &&
+        (!bot.lift.top || when < bot.lift.up || when > bot.lift.down));
+    const pattern = bot.style && shotPattern(bot, target, gap, when);
     const part = hitPart(map, bot, target, gap, skills[firing.indexOf(bot)], when, moving);
     g.rounds--;
     g.chain++;
     g.last = when;
     g.next = when + g.interval;
-    const limit = gap < 38 ? 10 : gap < 78 ? 6 : gap > 94 && bot.p.gameSense > 78 ? 1 : 3;
-    if (g.chain >= limit || g.id === "DEAGLE") g.next += 0.23 + random() * 0.12;
+    const limit = pattern
+      ? pattern.limit
+      : gap < 38
+        ? 10
+        : gap < 78
+          ? 6
+          : gap > 94 && bot.p.gameSense > 78
+            ? 1
+            : 3;
+    if (g.chain >= limit || g.id === "DEAGLE") {
+      g.next += 0.23 + random() * 0.12;
+      if (pattern) g.reset = true;
+    }
     const shot = {
       kind: "shot",
+      ...(pattern && { mode: pattern.mode, recoil: pattern.recoil, transfer: pattern.transfer }),
       id: bot.id,
       target: target.id,
       at: when,

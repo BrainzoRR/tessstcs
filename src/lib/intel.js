@@ -7,6 +7,8 @@ import { elevation } from "./terrain.js";
 export function inform(observer, squad, report, at) {
   const fact = { ...report, at, pos: { ...report.pos } };
   observer.memory.set(report.key, fact);
+  if (observer.reports && fact.kind === "visual")
+    observer.reports.push({ kind: "intel", id: observer.id, at, target: fact.key, pos: fact.pos, seen: at });
   for (const mate of squad) {
     if (mate === observer || !mate.p.alive) continue;
     const delay = 0.35 + (200 - observer.p.gameSense - mate.p.gameSense) / 95;
@@ -21,8 +23,11 @@ export function recall(bot, at) {
   while (bot.radio.length && bot.radio[0].due <= at) {
     const { fact } = bot.radio.shift();
     const old = bot.memory.get(fact.key);
-    if ((bot.cleared?.get(fact.key) ?? -1) < fact.at && (!old || old.at < fact.at))
+    if ((bot.cleared?.get(fact.key) ?? -1) < fact.at && (!old || old.at < fact.at)) {
       bot.memory.set(fact.key, fact);
+      if (bot.reports && fact.kind === "visual")
+        bot.reports.push({ kind: "intel", id: bot.id, at, target: fact.key, pos: fact.pos, seen: fact.at });
+    }
   }
   for (const [key, fact] of bot.memory) {
     const ttl = fact.bomb ? 14 : fact.kind === "visual" ? 7 : 4;
@@ -99,7 +104,16 @@ export function rotateTo(bot, at) {
   const pressure = { A: 0, B: 0, Mid: 0 };
   for (const f of bot.memory.values()) {
     if (bot.distrust === f.lane && f.kind !== "visual") continue;
-    const weight = f.bomb ? 5 : f.kind === "visual" ? 1.65 : f.kind === "grenade" ? 1.15 : 0.7;
+    const weight =
+      bot.style && f.cue === "plant"
+        ? 3.45 - bot.style.nerve
+        : f.bomb
+          ? 5
+          : f.kind === "visual"
+            ? 1.65
+            : f.kind === "grenade"
+              ? 1.15
+              : 0.7;
     pressure[f.lane] +=
       (f.kind === "sound" && bot.p.gameSense > 80 ? 0.7 : 1) * weight * Math.max(0.35, 1 - (at - f.at) / 13);
   }

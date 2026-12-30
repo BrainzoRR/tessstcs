@@ -1,0 +1,120 @@
+import { buildMovement, canSee, positionAt, step } from "./movement.js";
+import { distance, graphFor, mapLayout, walk } from "./navigation.js";
+import { activeSmoke } from "./lineups.js";
+
+const cell = (p) =>
+  Math.floor(125 * p.y) * 125 + Math.floor(125 * p.x) + (p.under || p.level === "lower" ? 15625 : 0);
+export function auditRound(round, movement = buildMovement(round)) {
+  if (!round.orders || round.classic) return [];
+  const { tracks } = movement,
+    map = round.mapName,
+    graph = graphFor(map),
+    speed = mapLayout(map).speed;
+  const byId = new Map(tracks.map((t) => [t.id, t]));
+  const issues = [];
+  const log = (kind, id, at, warning = false) => issues.push({ kind, id, at, warning });
+  const areas = round.timeline.filter((e) => e.kind === "smoke");
+  const smoke = (at) => areas.filter((e) => activeSmoke(e, at));
+  for (const e of round.timeline) {
+    if (e.kind !== "kill") continue;
+    const a = byId.get(e.killerId),
+      b = byId.get(e.victimId),
+      at = e.elapsed;
+    if (!a || !b || a.death < (e.thrownAt ?? at)) {
+      log("actor", e.killerId, at);
+      continue;
+    }
+    const victim = positionAt(b, at),
+      shooter = positionAt(a, e.grenadeKill ? e.thrownAt : at);
+    if (
+      distance(shooter, e.killerPositionSeed) > 0.01 ||
+      distance(victim, e.victimPositionSeed) > 0.01 ||
+      victim.level !== e.victimPositionSeed.level
+    )
+      log("position", b.id, at);
+    if (e.grenadeKill) {
+      const area = round.timeline.find(
+        (g) =>
+          g.actorId === a.id &&
+          g.thrownAt === e.thrownAt &&
+          g.grenade === e.grenadeKill &&
+          g.pos &&
+          g.elapsed <= at &&
+          at <= g.until,
+      );
+      if (!area || distance(area.pos, victim) > area.radius || !canSee(map, area.pos, victim, []))
+        log("blast", a.id, at);
+    } else {
+      const blind =
+        e.throughSmoke &&
+        round.actions?.some(
+          (s) =>
+            s.id === a.id &&
+            s.at === at &&
+            s.smoke &&
+            s.target === b.id &&
+            s.to &&
+            distance(s.to, victim) <= 1.7,
+        );
+      if (!canSee(map, shooter, victim, blind ? [] : smoke(at))) log("ray", a.id, at);
+    }
+  }
+  for (const a of round.actions ?? []) {
+    if (a.kind !== "shot") continue;
+    const from = byId.get(a.id),
+      to = byId.get(a.target);
+    const tick = Math.ceil(a.at / step) * step;
+    if (
+      !from ||
+      !to ||
+      tick > Math.min(from.death, to.death) ||
+      !canSee(map, positionAt(from, tick), positionAt(to, tick), smoke(tick))
+    )
+      log("shot", a.id, tick);
+  }
+  for (const t of tracks) {
+    let previous = t.start,
+      until = 0;
+    for (const leg of t.legs) {
+      const a = walk(leg.full, leg.offset),
+        b = walk(leg.full, leg.offset + leg.path.length);
+      if (
+        leg.from < until ||
+        leg.pace > speed + 0.01 ||
+        leg.duration < 0 ||
+        leg.until > t.death ||
+        distance(previous, a) > 1 ||
+        previous.level !== a.level
+      )
+        log("route", t.id, leg.from);
+      if (leg.duration > 7 && leg.path.length > 90 && distance(a, b) < 10 && a.level === b.level)
+        log("detour", t.id, leg.from, true);
+      const { nodes, lengths } = leg.full;
+      for (let i = 1; i < nodes.length; i++) {
+        if (lengths[i] <= leg.offset || lengths[i - 1] >= leg.offset + leg.path.length) continue;
+        if (graph.links.get(cell(nodes[i - 1])) === cell(nodes[i])) continue;
+        const lo = Math.max(leg.offset, lengths[i - 1]),
+          hi = Math.min(lengths[i], leg.offset + leg.path.length);
+        for (let d = lo; d < hi; d += 2) {
+          if (!graph.open[cell(walk(leg.full, d))]) {
+            log("wall", t.id, leg.from + (d - leg.offset) / leg.pace);
+            break;
+          }
+        }
+      }
+      previous = b;
+      until = leg.until;
+    }
+    const finish = Math.min(round.endedAt, t.death);
+    // Holds with an aim change, gunfire or an objective are intentional.
+    if (
+      finish - until > 28 &&
+      t.legs.at(-1)?.stage !== "save" &&
+      !t.looks.some((l) => l.at > until + 2) &&
+      !round.actions?.some((a) => a.id === t.id && a.at > until && a.kind === "shot") &&
+      !round.timeline.some((e) => e.actorId === t.id && e.elapsed > until)
+    )
+      log("idle", t.id, until, true);
+  }
+  return issues;
+}

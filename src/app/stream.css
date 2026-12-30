@@ -317,3 +317,28 @@
   .decision-list span {grid-column:1/-1;}
   .decision-review footer small {display:none;}
 }
+
+.match-insights, .round-audit {
+  padding: 14px;
+  background: #0a1421;
+  border: 1px solid #293d51;
+  border-radius: 12px;
+}
+.match-insights summary, .round-audit summary {font-weight:650;color:#c5edfa}
+.match-insights summary span {font-weight:400;color:#93acbf;margin-left:.75em}
+.insight-controls {display:flex;align-items:center;gap:7px;flex-wrap:wrap;margin:10px 0}
+.insight-controls select {max-width:100%}
+.insight-grid {display:grid;grid-template-columns:minmax(0,1.05fr) minmax(0,1fr);gap:clamp(12px,2vw,24px)}
+.insight-grid svg {width:100%;border-radius:12px;background:#060e17;max-height:430px}
+.insight-grid small,.round-audit small,.insight-controls small {display:block;color:#abc0d2;line-height:1.55;margin-top:6px}
+.insight-stats {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(126px,100%),1fr));gap:7px;margin:12px 0}
+.insight-stats div {padding:8px 12px;background:#122233;border-radius:8px}
+.insight-stats b {font-variant-numeric:tabular-nums;font-size:23px}
+.insight-stats small {margin-top:0}
+.cast-tools select.cast-output {max-width:155px}
+@media (max-width:860px) {
+  .insight-grid {grid-template-columns:minmax(0,1fr)}
+  .insight-stats {grid-template-columns:repeat(2,minmax(0,1fr))}
+  .match-insights {padding:9px}
+  .match-insights summary span {display:block;margin-left:1em}
+}

@@ -3,7 +3,7 @@ import { heightCue } from "../lib/navigation.js";
 import { cover, withClassicTerrain } from "../lib/terrain.js";
 import { activeSmoke, trace } from "../lib/lineups.js";
 import { title as tacticName } from "./MatchDesk";
-import { spottedBy } from "../lib/broadcast.js";
+import { spottedBy, individualSight, radarMemory } from "../lib/broadcast.js";
 import { useEffect, useRef } from "react";
 import { positionAt, canSee } from "../lib/movement.js";
 import { spreadNumbers, streamTime } from "../lib/stream.js";
@@ -35,6 +35,12 @@ export function Observer({ motion, view, frame, level }) {
     const y = (p) => ((p.y - view.top) * frame.height) / view.height;
     const r = Math.max(4, Math.min(16, frame.width * 0.02));
     const { tracks, plant, site } = movement;
+    const player = vision?.startsWith("p/") ? tracks.find((t) => "p/" + t.id === vision) : null;
+    const reports = player
+      ? (round.actions ?? []).filter(
+          (a) => a.id === player.id && ["intel", "clear", "heard"].includes(a.kind),
+        )
+      : [];
     const circle = (cx, cy, radius, color, edge, width) => {
       ctx.beginPath();
       ctx.arc(cx, cy, radius, 0, Math.PI * 2);
@@ -52,7 +58,12 @@ export function Observer({ motion, view, frame, level }) {
       .filter((e) => e.kind === "flash" || (e.grenade === "he" && e.victimId))
       .map((e) => {
         const target = tracks.find((t) => t.id === e.victimId);
-        return { at: e.elapsed, flash: e.kind === "flash", pos: positionAt(target, e.elapsed) };
+        return {
+          id: e.victimId,
+          at: e.elapsed,
+          flash: e.kind === "flash",
+          pos: positionAt(target, e.elapsed),
+        };
       })
       .filter((e) => e.pos.level === level);
     function line(a, b, color, width) {
@@ -170,30 +181,101 @@ export function Observer({ motion, view, frame, level }) {
     const drops = (round.actions ?? []).filter((a) => a.kind === "drop" && a.pos.level === level);
     // Build the two cover paths once per view. A faint rim follows the
     // same cell boundaries used for the shot and the player's route.
-    const low = new Path2D(), tall = new Path2D();
+    const low = new Path2D(),
+      tall = new Path2D();
     const boxes = cover[round.mapName + (level === "lower" ? "Lower" : "")] ?? [];
-    const edge = n => Math.ceil((n-2)/4)*4/500;
-    if (!round.classic) for (const [l,t,w,h,z] of boxes) {
-      if (z > 176) continue;
-      const a = {x:edge(l),y:edge(t)}, b = {x:edge(w),y:edge(h)};
-      (z < 64 ? low : tall).rect(x(a), y(a), x(b)-x(a), y(b)-y(a));
-    }
-    const draw = () => round.classic ? withClassicTerrain(paint) : paint();
+    const edge = (n) => (Math.ceil((n - 2) / 4) * 4) / 500;
+    if (!round.classic)
+      for (const [l, t, w, h, z] of boxes) {
+        if (z > 176) continue;
+        const a = { x: edge(l), y: edge(t) },
+          b = { x: edge(w), y: edge(h) };
+        (z < 64 ? low : tall).rect(x(a), y(a), x(b) - x(a), y(b) - y(a));
+      }
+    const draw = () => (round.classic ? withClassicTerrain(paint) : paint());
     const paint = () => {
       const time = clock ? clock.current : streamTime(plan, Date.now() - started);
       ctx.clearRect(0, 0, frame.width, frame.height);
       ctx.save();
       ctx.fillStyle = "#10182055";
       ctx.fill(tall);
-      ctx.lineWidth = Math.max(0.8,r*0.1);
+      ctx.lineWidth = Math.max(0.8, r * 0.1);
       ctx.strokeStyle = "#e9f4ff66";
       ctx.stroke(tall);
-      ctx.setLineDash([2,2]);
+      ctx.setLineDash([2, 2]);
       ctx.strokeStyle = "#ffe4a980";
       ctx.stroke(low);
       ctx.restore();
-      for (const e of areas) if (time < e.until && time >= (e.thrownAt ?? e.elapsed - 1.6)) drawArea(e, time);
+      const live = tracks
+        .filter((t) => time < t.death)
+        .map((t) => ({ t, p: positionAt(t, time) }))
+        .filter((row) => row.p.level === level)
+        .map(({ t, p }) => ({ t, p, x: x(p), y: y(p) }));
+
+      const clouds = areas.filter((e) => activeSmoke(e, time));
+      const blind = new Set(
+        round.timeline
+          .filter((e) => e.kind === "flash" && e.elapsed <= time && e.blindUntil > time)
+          .map((e) => e.victimId),
+      );
+      const labels = spreadNumbers(
+        spottedBy(round.mapName, vision, live, clouds, time, blind),
+        r,
+        frame.width,
+        frame.height,
+      );
+      const ids = new Set(labels.map((row) => row.t.id));
+
+      const me = player && live.find((row) => row.t.id === player.id);
+      for (const e of areas) {
+        if (time >= e.until || time < (e.thrownAt ?? e.elapsed - 1.6)) continue;
+        if (
+          player &&
+          (!me ||
+            (e.actorId !== player.id &&
+              (time < e.elapsed ||
+                !individualSight(
+                  round.mapName,
+                  me,
+                  e.pos,
+                  clouds.filter((c) => c !== e),
+                  time,
+                  blind,
+                ))))
+        )
+          continue;
+        drawArea(e, time);
+      }
+      if (me) {
+        ctx.save();
+        for (const hint of radarMemory(reports, time, ids, tracks)) {
+          if (hint.pos.level !== level && !hint.sound) continue;
+          ctx.globalAlpha = 1 - hint.age / (hint.sound ? 3 : 7);
+          const cx = x(hint.pos),
+            cy = y(hint.pos);
+          ctx.setLineDash([3, 3]);
+          circle(
+            cx,
+            cy,
+            hint.sound ? (1.6 + hint.age * 0.9) * r : r,
+            "#06152477",
+            hint.sound ? "#9effcd" : "#ffc476",
+            1.8,
+          );
+          ctx.fillStyle = hint.sound ? "#9effcd" : "#ffc476";
+          ctx.font = "bold " + 1.35 * r + "px Arial";
+          ctx.textAlign = "center";
+          ctx.textBaseline = "middle";
+          ctx.fillText(
+            hint.sound ? (hint.band === "above" ? "↑" : hint.band === "below" ? "↓" : "≈") : "?",
+            cx,
+            cy,
+          );
+        }
+        ctx.restore();
+      }
       for (const e of impacts) {
+        if (player && !ids.has(e.id)) continue;
         const age = time - e.at;
         if (age < 0 || age > 1.2) continue;
         ctx.globalAlpha = 1 - age / 1.2;
@@ -207,21 +289,6 @@ export function Observer({ motion, view, frame, level }) {
         );
         ctx.globalAlpha = 1;
       }
-      const live = tracks
-        .filter((t) => time < t.death)
-        .map((t) => ({ t, p: positionAt(t, time) }))
-        .filter((row) => row.p.level === level)
-        .map(({ t, p }) => ({ t, p, x: x(p), y: y(p) }));
-
-      const clouds = areas.filter((e) => activeSmoke(e, time));
-      const blind=new Set(round.timeline.filter(e=>e.kind==="flash"&&e.elapsed<=time&&e.blindUntil>time).map(e=>e.victimId));
-      const labels = spreadNumbers(
-        spottedBy(round.mapName, vision, live, clouds, time, blind),
-        r,
-        frame.width,
-        frame.height,
-      );
-      const ids = new Set(labels.map((row) => row.t.id));
       for (const drop of drops) {
         if (drop.at > time || vision) continue;
         const item = round.actions.findLast((a) => a.index === drop.index && a.at <= time);
@@ -239,7 +306,21 @@ export function Observer({ motion, view, frame, level }) {
       }
       for (const { p, t, x: cx, y: cy } of labels) {
         const look = t.looks.findLast((o) => o.at <= time);
-        if (!look) continue;
+        if (!look || (player && (player !== t || blind.has(t.id)))) continue;
+        if (t === player) {
+          let tip = p;
+          for (let d = 3; d <= 158; d += 3) {
+            const q = {
+              ...p,
+              x: p.x + (Math.cos(look.yaw) * d) / 500,
+              y: p.y + (Math.sin(look.yaw) * d) / 500,
+            };
+            if (!canSee(round.mapName, p, q, clouds)) break;
+            tip = q;
+          }
+          line(p, tip, "#eafff6bc", 1.4);
+          circle(x(tip), y(tip), r * 0.2, "#fff");
+        }
         const length = (4.4 * r * view.width) / frame.width;
         const glow = ctx.createRadialGradient(cx, cy, 0, cx, cy, 4.4 * r);
         glow.addColorStop(0, tint[t.side] + "94");
@@ -279,8 +360,8 @@ export function Observer({ motion, view, frame, level }) {
       for (const burst of bursts) {
         if (time < burst.from || time >= burst.until || !ids.has(burst.ct) || !ids.has(burst.t)) continue;
         const { a, b } = burst;
-        firing.set(burst.t, b);
-        firing.set(burst.ct, a);
+        if (burst.passive !== burst.t) firing.set(burst.t, b);
+        if (burst.passive !== burst.ct) firing.set(burst.ct, a);
         const shot = shots.findLast(
           (o) =>
             o.at <= time &&
@@ -291,9 +372,13 @@ export function Observer({ motion, view, frame, level }) {
         if (!shot && shots.length) continue;
         const [from, to] = shot?.id === burst.ct ? [b, a] : [a, b];
         const q = shot ? Math.min(1, (time - shot.at) / 0.09) : 0.5;
+        // Misses fan out with the residual spray. Hits remain anchored to
+        // the actual target and a blocked miss never draws through a wall.
+        const yawError = shot?.recoil?.[0] ?? 0;
+        const miss = (Math.sign(yawError) || 1) * (0.07 + Math.abs(yawError) * 0.12);
         const impact =
           shot && !shot.part
-            ? { ...to, x: to.x + (from.y - to.y) * 0.07, y: to.y + (to.x - from.x) * 0.07 }
+            ? { ...to, x: to.x + (from.y - to.y) * miss, y: to.y + (to.x - from.x) * miss }
             : to;
         const tip = canSee(round.mapName, from, impact, clouds) ? impact : to;
         line(from, tip, "#492312", Math.max(2, r * 0.46));
@@ -342,8 +427,9 @@ export function Observer({ motion, view, frame, level }) {
           circle(cx, cy, r * (1.43 + 0.4 * pulse), "#ff7f242e", "#ffb23c", 2);
         }
         circle(cx, cy, r, color, contact ? "white" : "#050a10", contact ? 2.8 : 1.6);
+        if (t === player) circle(cx, cy, r * 1.35, "transparent", "#b9ffdf", 2.5);
         if (blind.has(t.id)) {
-          circle(cx,cy,r*1.28,"#ffffff66","#c6f8ff",r*.3);
+          circle(cx, cy, r * 1.28, "#ffffff66", "#c6f8ff", r * 0.3);
         }
         const cue = round.classic ? 0 : heightCue(round.mapName, p);
         if (cue && !p.lift) {
@@ -355,9 +441,9 @@ export function Observer({ motion, view, frame, level }) {
           ctx.strokeStyle = "#fff";
           ctx.lineJoin = "round";
           ctx.beginPath();
-          ctx.moveTo(-s*0.55, cue*s*0.24);
-          ctx.lineTo(0, -cue*s*0.33);
-          ctx.lineTo(s*0.55, cue*s*0.24);
+          ctx.moveTo(-s * 0.55, cue * s * 0.24);
+          ctx.lineTo(0, -cue * s * 0.33);
+          ctx.lineTo(s * 0.55, cue * s * 0.24);
           ctx.stroke();
           ctx.restore();
         }
@@ -365,7 +451,7 @@ export function Observer({ motion, view, frame, level }) {
           ctx.fillStyle = "#fff";
           ctx.font = "bold " + r + "px Arial";
           ctx.textAlign = "center";
-          ctx.fillText(p.lift<0?"↓":"↑", cx, cy - 1.3 * r);
+          ctx.fillText(p.lift < 0 ? "↓" : "↑", cx, cy - 1.3 * r);
         }
         if (p.under) {
           ctx.save();
@@ -386,7 +472,7 @@ export function Observer({ motion, view, frame, level }) {
           ctx.strokeRect(cx + r * 0.45, cy - r * 1.4, r * 0.93, r * 0.84);
         }
       }
-      if (plant && site.level === level) {
+      if (plant && site.level === level && (!player || ids.has(plant.actorId) || time >= plant.elapsed)) {
         const action = round.timeline.findLast(
           (e) => (e.defuseStarted || e.defuseAttempt || e.defuseCancelled) && e.elapsed <= time,
         );
@@ -394,7 +480,7 @@ export function Observer({ motion, view, frame, level }) {
         const fraction = defuse
           ? (time - defuse.elapsed) / defuse.defuseDuration
           : (time - plant.elapsed + 3) / 3;
-        if (fraction >= 0 && fraction <= 1) {
+        if ((!player || !defuse || ids.has(defuse.actorId)) && fraction >= 0 && fraction <= 1) {
           ctx.strokeStyle = defuse ? tint.CT : "#ff5159";
           ctx.lineWidth = 4;
           ctx.beginPath();
@@ -522,7 +608,9 @@ export function BroadcastIntro({ match, round, ru, sides }) {
               </p>
             )}
             {round.plans?.[key]?.read && (
-              <p className="cast-tactics"><span>{readLabel(round.plans[key].read, ru)}</span></p>
+              <p className="cast-tactics">
+                <span>{readLabel(round.plans[key].read, ru)}</span>
+              </p>
             )}
             {match[key].players.map((p, i) => (
               <div key={p.id} style={{ animationDelay: i * 85 + "ms" }}>

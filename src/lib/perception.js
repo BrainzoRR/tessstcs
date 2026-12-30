@@ -1,3 +1,4 @@
+import { random } from "./simulationRandom.js";
 import { distance, point, clearLine, walk, route, nearestLane } from "./navigation.js";
 import { elevation, sameGround } from "./terrain.js";
 import { face, inform, sector } from "./intel.js";
@@ -5,8 +6,8 @@ import { canSee } from "./movement.js";
 
 // Positions are on a 500px overview. Convert distance to approximate seconds
 // of running so that the same cue has a similar range on different maps.
-const radius = { step: 2.7, reload: 1.65, land: 3.35 };
-const priority = { step: 1, land: 2, reload: 3 };
+const radius = { step: 2.7, reload: 1.65, land: 3.35, plant: 3.5 };
+const priority = { step: 1, land: 2, reload: 3, plant: 4 };
 
 export function movementNoise(map, bot, before, at) {
   const fall = elevation(map, before) - elevation(map, bot.pos);
@@ -46,7 +47,7 @@ export function hear(map, source, cue, squad, at, actions) {
       at,
     );
     if (!old || old.cue !== cue || at - old.at > 2) {
-      actions.push({ kind: "heard", id: listener.id, at, lane, cue, band });
+      actions.push({ kind: "heard", id: listener.id, at, lane, cue, band, ...(listener.style && { pos }) });
     }
   }
 }
@@ -98,6 +99,11 @@ export function checkAngles(map, bot, at, clouds, actions) {
   if (bot.scan?.path !== bot.path) bot.scan = null;
   if (!bot.scan || at >= bot.scan.next) {
     const angles = scanAngles(map, bot, clouds);
+    if (bot.style && angles.length && random() < bot.style.error) {
+      angles.shift();
+      bot.missedUntil = at + 0.75;
+      actions.push({ at, kind: "missedAngle", id: bot.id });
+    }
     const delay = bot.p.gameSense >= 80 ? 0.5 : 0.75;
     if (bot.p.gameSense < 68) angles.splice(1);
     bot.scan = {

@@ -163,7 +163,7 @@ export function hold(b) {
   b.leg = null;
 }
 
-export function advance(map, b, at, fire, enemies) {
+export function advance(map, b, at, fire, enemies, clouds = []) {
   if (!b.path || b.offset >= b.path.length) return;
   const pace = b.pace * (at < b.taggedUntil ? 0.45 : 1);
   if (b.leg && b.leg.pace !== pace) hold(b);
@@ -180,7 +180,15 @@ export function advance(map, b, at, fire, enemies) {
         o.pos.level === pos.level &&
         distance(pos, o.pos) < 15 &&
         distance(pos, o.pos) < distance(b.pos, o.pos) &&
-        clearLine(map, pos, o.pos),
+        clearLine(map, pos, o.pos) &&
+        // At a blind corner the next step can be the first visible one.
+        // Stopping on the hidden side would deadlock both actors indefinitely.
+        !(
+          b.style &&
+          distance(pos, o.pos) >= 5 &&
+          !clearLine(map, b.pos, o.pos) &&
+          canSee(map, pos, o.pos, clouds)
+        ),
     )
   ) {
     hold(b);
@@ -261,6 +269,19 @@ export function buildMovement(round) {
 }
 
 export function raisedPoint(p, event, at) {
+  if (event?.top && at >= event.at && at <= event.end) {
+    if (at === event.end) return event.from;
+    if (at >= event.up && at <= event.down) return event.top;
+    const t = Math.max(0, Math.min(1, Math.min(at - event.at, event.cancelled ? 1 : event.end - at) / 0.5));
+    const k = Math.max(0, t * 2 - 1);
+    const { from, top } = event;
+    return {
+      ...from,
+      x: from.x + (top.x - from.x) * k,
+      y: from.y + (top.y - from.y) * k,
+      lift: event.rise * Math.min(1, 4 * t * (1 - t) + t * t) + k * (event.height - event.rise),
+    };
+  }
   const t = (at - (event?.at ?? 0)) / 0.75;
   const height =
     event && event.at <= at && at < event.end

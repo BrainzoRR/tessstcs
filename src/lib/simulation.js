@@ -2227,7 +2227,7 @@ function resolveDuelEvent({
     );
   }
 
-  return { victimId: loser.id, killerId: winner.id, elapsed, angle, site, killerPositionSeed };
+  return { victimId: loser.id, killerId: winner.id, elapsed, angle, site, killerPositionSeed, victimPositionSeed, victimSide:loserTeam.side };
 }
 
 function highestRatedPlayer(teamState) {
@@ -2519,7 +2519,7 @@ function simulateRoundInternal(teamAStateInput, teamBStateInput, mapName, econom
     return timeline.at(-1);
   };
   const battle=playBattle({
-    map:mapName,teams:teamStates,lanes,attack,defense,awareness,catalog:WEAPON_CATALOG,refresh:updateInventoryMeta,target:plantSite,probe,fake:strategy.id==="fake"?strategy.site:null,timing,emit,consume:consumeUtility,
+    map:mapName,teams:teamStates,lanes,attack,defense,awareness,advanced:awareness && roundContext.version!=="7.0.0",catalog:WEAPON_CATALOG,refresh:updateInventoryMeta,target:plantSite,probe,fake:strategy.id==="fake"?strategy.site:null,timing,emit,consume:consumeUtility,
     damage(event,actor,other,at,amount,lastDeath) {
       const player=other.p,thrower=actor.p;
       const damage=Math.min(player.hp,amount);
@@ -2756,7 +2756,7 @@ function simulateRoundInternal(teamAStateInput, teamBStateInput, mapName, econom
       highlight,
       strategy: strategy.label,
       plans, actions:battle.actions, lanes, executeAt, orders, bursts, possession, looks:battle.looks,
-      shooting:battle.shooting, paths:battle.paths,
+      shooting:battle.shooting, paths:battle.paths,...(battle.control?{control:battle.control}:{}),
     },
   };
 }

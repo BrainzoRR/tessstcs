@@ -4,7 +4,7 @@ import { random } from "./simulationRandom.js";
 // Rank locally reachable cover by how much it breaks the last firing line.
 // Never step through a wall to reach a nominally close point.
 export function fallBack(map, b, enemy, at, kind, actions) {
-  if (b.pos.under || at < (b.repeekAt ?? 0)) return false;
+  if (b.pos.under || (b.style && at < b.lift?.end) || at < (b.repeekAt ?? 0)) return false;
   const yaw = Math.atan2(b.pos.y - enemy.pos.y, b.pos.x - enemy.pos.x);
   let best,
     score = -Infinity;
@@ -34,10 +34,11 @@ export function droppedArms(map, bots, catalog, refresh, emit, actions) {
   const floor = [],
     pickups = [];
   function drop(b, at) {
-    const g = b.primary??b.gun;
+    const g = b.primary ?? b.gun;
     if (catalog[g.id].type === "pistol") return;
-    floor.push({ pos: b.pos, from: b.id, at, gun: { ...g, reload: 0, chain: 0 }, owner: b.team });
-    actions.push({ kind: "drop", at, id: b.id, pos: b.pos, weapon: g.id, index: floor.length - 1 });
+    const pos = at < b.lift?.end && b.lift.from ? b.lift.from : b.pos;
+    floor.push({ pos, from: b.id, at, gun: { ...g, reload: 0, chain: 0 }, owner: b.team });
+    actions.push({ kind: "drop", at, id: b.id, pos, weapon: g.id, index: floor.length - 1 });
   }
   function seek(b, at, allowHunt) {
     if (b.primary || at < b.nextLoot || b.pos.under) return;
@@ -48,6 +49,13 @@ export function droppedArms(map, bots, catalog, refresh, emit, actions) {
       const next = catalog[item.gun.id],
         d = distance(item.pos, b.pos);
       if (d > 34 || (!item.gun.rounds && !item.gun.reserve)) continue;
+      if (
+        b.style &&
+        next.id === "AWP" &&
+        b.p.role !== "AWPer" &&
+        (here.tier >= 4 || bots.some((m) => m !== b && m.team === b.team && m.p.alive && m.gun.id === "AWP"))
+      )
+        continue;
       const upgrade =
         next.tier > here.tier ||
         (next.id === "AK47" && here.id === "M4") ||
@@ -135,7 +143,8 @@ export function sweepCorner(map, b, at, actions) {
   actions.push({ kind: "shoulder", at, id: b.id, end: at + 1.25 });
 }
 
-import { cover } from "./terrain.js";
+import { graphFor } from "./navigation.js";
+import { cover, elevation } from "./terrain.js";
 // A short jump check next to a reachable crate, or a supported peek.
 // The two actors have to remain together. Lifts never change the path grid.
 export function highPeek(map, b, bots, actions, at) {
@@ -169,6 +178,15 @@ export function highPeek(map, b, bots, actions, at) {
       distance(a.pos, b.pos) < 9 &&
       clearLine(map, a.pos, b.pos),
   );
+  if (b.style) {
+    const climb = mount(map, b, mate, at);
+    if (climb) {
+      b.lift = climb;
+      if (climb.base) mate.baseFor = climb;
+      actions.push(climb);
+      return;
+    }
+  }
   if (!mate && (crate[4] > 99 || (b.p.gameSense > 70 && b.traits.aggression <= 0))) {
     b.lift = { kind: "crouch", at, end: at + 1.25, id: b.id, height: -18 };
     actions.push(b.lift);
@@ -185,4 +203,47 @@ export function highPeek(map, b, bots, actions, at) {
   b.lift = event;
   if (mate) mate.baseFor = event;
   actions.push(event);
+}
+
+// Only cardinal, adjacent cells with a finite cover height can be stood on.
+// An assisted climb needs a stationary base on the same floor.
+export function mount(map, b, mate, at) {
+  const { solid, height, open } = graphFor(map);
+  const from = b.pos;
+  const cell =
+    Math.floor(from.y * 125) * 125 + Math.floor(from.x * 125) + (from.level === "lower" ? 15625 : 0);
+  if (!open[cell] || from.under) return;
+  for (const delta of [-125, 1, 125, -1]) {
+    const i = cell + delta;
+    const rise = solid[i] + height[i] - elevation(map, from);
+    if (!(rise > 12 && rise <= 112)) continue;
+    const boost = rise > 62;
+    if (
+      boost &&
+      (!mate ||
+        Math.abs(elevation(map, mate.pos) - elevation(map, from)) > 12 ||
+        distance(from, mate.pos) > 8)
+    )
+      continue;
+    const top = {
+      ...from,
+      x: ((i % 125) + 0.5) / 125,
+      y: ((Math.floor(i / 125) % 125) + 0.5) / 125,
+      lift: solid[i],
+    };
+    if (distance(from, top) > b.speed * 0.25 || !clearLine(map, from, top, rise + 12, 12)) continue;
+    return {
+      kind: boost ? "boost" : "jump",
+      id: b.id,
+      base: boost ? mate.id : null,
+      at,
+      from,
+      top,
+      height: solid[i],
+      rise,
+      up: at + 0.5,
+      down: at + 3,
+      end: at + 3.5,
+    };
+  }
 }

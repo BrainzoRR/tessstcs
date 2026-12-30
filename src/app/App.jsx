@@ -85,8 +85,8 @@ import {
   buildResultsData,
 } from "@/lib/simulation";
 import { Observer, MapBreak, BroadcastIntro, palettes } from "./Observer";
-import { buildMovement } from "../lib/movement.js";
-import { streamTime, streamPlan, streamState, duelCamera } from "../lib/stream.js";
+import { buildMovement, positionAt } from "../lib/movement.js";
+import { streamTime, streamPlan, streamState, duelCamera, directorPlan } from "../lib/stream.js";
 import { RADAR_ASSETS } from "../lib/radarData.js";
 import { spawnInRadarRegion, buildRadarMarkers, getRadarViewBox, normalizeRadarLookupKey, resolveRadarZoneLabel, resolveRadarPosition, isRadarPointInRegion } from "../lib/radar.js";
 import {archiveCache} from "../lib/archiveCache.js";
@@ -4400,16 +4400,22 @@ function StreamFeed({
   const {arenaVolume,setArenaVolume}=useI18n();
   const palette=palettes[match.streamPalette]??palettes.classic;
   const graph=useMemo(()=>buildExpectancySeries(latestRound,activeMap.mapName),[latestRound,activeMap.mapName]);
-  const focus=plan && !vision && latestRound.bursts?.find(b=>elapsed>=b.from-.65 && elapsed<=b.until+.7);
+  const cuts=useMemo(()=>directorPlan(latestRound,plan),[latestRound,plan]);
+  const focus=cuts.find(c=>ms>=c.start && ms<c.end)?.focus;
+  const individual=vision?.startsWith("p/");
+  const subject=individual && movement?.tracks.find(t=>"p/"+t.id===vision);
+  const names=Object.values(latestRound?.startLoadouts??{}).flat();
+  const pov=names.find(p=>"p/"+p.id===vision);
+  const subjectLevel=subject && positionAt(subject,Math.min(elapsed,subject.death)).level;
   const motion = movement && { movement, round:latestRound, palette, plan, vision, started:playback.started,
-    focus: !zoom||vision?null:replay?plan.decisive:focus?{killerPositionSeed:focus.a,victimPositionSeed:focus.b}:null,
+    focus: !zoom||vision?null:replay?plan.decisive:focus,
     live:!replay };
   const intermission = playback?.completed && plan && ms>=plan.replayEnd;
   const replayEvents = replay ? latestRound.timeline.filter(e=>e.elapsed<=elapsed) : null;
   const inCombat=plan && latestRound.bursts?.find(b=>elapsed>=b.from && elapsed<=b.until);
   const activeAreas = plan && (replay || !intermission) ?
     (replayEvents ?? visibleEvents).filter(e=>e.pos && !e.blocked && e.until>elapsed && e.elapsed<=elapsed && (e.kind!=="smoke"||activeSmoke(e,elapsed))) : [];
-  const displayedMarkers = replay ? buildRadarMarkers(replayEvents,activeMap.mapName) : radarMarkers;
+  const displayedMarkers = vision ? [] : replay ? buildRadarMarkers(replayEvents,activeMap.mapName) : radarMarkers;
   const state = streamState(latestRound, visibleEvents, playing);
   const replayFrame = replay && (replayEvents.at(-1)?.snapshot ?? latestRound.startLoadouts);
   const feed = replay ? killFeedEntries.filter(e=>e.elapsed<=elapsed) : killFeedEntries;
@@ -4455,9 +4461,9 @@ function StreamFeed({
     : activeAreas.some(e=>e.kind==="smoke") && visibleEvents.at(-1)?.kind==="smoke" ? (ru?"Дым · ":"Smoke · ")+visibleEvents.at(-1).zone
     : state.strategy ?? (plan ? (ru?"Выход со спавна":"Deployment") : (ru?"Закупка":"Freeze time"));
   const assets = RADAR_ASSETS[activeMap.mapName];
-  const level = !vision && replay && assets.lower ? plan.decisive.victimPositionSeed.level : !vision && inCombat && assets.lower ? inCombat.a.level
+  const level = subjectLevel || (zoom && !vision && !replay && focus ? focus.victimPositionSeed.level : null) || (!vision && replay && assets.lower ? plan.decisive.victimPositionSeed.level : !vision && inCombat && assets.lower ? inCombat.a.level
     : bomb && assets.lower ? (bomb === "B" ? "lower" : "upper")
-    : displayedMarkers.at(-1)?.level ?? "upper";
+    : displayedMarkers.at(-1)?.level ?? "upper");
   const ninja = winner && latestRound.reason==="defuse" && teams.find(team=>team.side==="T").alive>=2;
   const highlight = winner && (mvp?.kills===5 ? "ACE" : mvp?.kills===4 ? "4K" : latestRound.roundType[winner.key]==="eco" ? "ECO WIN" : ninja ? "NINJA DEFUSE" : latestRound.clutch ?
     "CLUTCH  ·  1v"+latestRound.clutch.size : winner.alive===5 ? "FLAWLESS" : null);
@@ -4474,6 +4480,7 @@ function StreamFeed({
         {plan&&<select aria-label={ru?"Обзор радара":"Radar vision"} className="cast-output" value={vision} onChange={e=>setVision(e.target.value)}>
           <option value="">{ru?"Все игроки":"All players"}</option>
           <option value="teamA">{match.teamA.tag} · POV</option><option value="teamB">{match.teamB.tag} · POV</option>
+          {names.map(p=><option key={p.id} value={"p/"+p.id}>{p.nickname} · POV</option>)}
         </select>}
         <button className="cast-output" type="button" aria-pressed={zoom} onClick={toggleZoom}>{ru?"Зум":"Zoom"} {zoom?"✓":"–"}</button>
         <button className="cast-output" type="button" aria-pressed={!!output} onClick={toggleOutput}>
@@ -4522,7 +4529,7 @@ function StreamFeed({
               </div>
             ))}
             <div className="cast-utility">
-              {activeAreas.slice(-5).reverse().map(e=>{
+              {!individual && activeAreas.slice(-5).reverse().map(e=>{
                 const smoke=e.kind==="smoke",instant=e.grenade==="flash"?"FLASH":e.grenade==="he"?"HE":null;
                 return <span key={e.id} data-kind={instant??(smoke?"smoke":"fire")}>
                   {instant?"✦":smoke?<Cloud size={15}/>:<Flame size={15}/>}
@@ -4542,11 +4549,11 @@ function StreamFeed({
             {!clean && <button type="button" aria-label="Expand radar" onClick={() => setExpanded(true)}><Maximize size={16} /></button>}
           </div>
           <div className="cast-status" data-side={winner?.side} data-bomb={Boolean(bomb)}>
-            <strong>{vision?match[vision].tag+" · ":null}{status}</strong>
+            <strong>{individual ? (pov?.nickname??"POV")+" · "+(subject && elapsed>=subject.death ? (ru?"Выбыл":"Eliminated") : ru?"Личный радар":"Player radar") : (vision?match[vision].tag+" · ":"")+status}</strong>
             {!winner && clutch && <span>{a.alive === b.alive ? "1 v 1" :
               (solo.nickname + "  1 v " + Math.max(a.alive, b.alive))}
               {record && a.alive !== b.alive && (ru ? " · Клатчи " : " · Clutches ") + record}</span>}
-            {!winner && !clutch && latest && <span>{streak>1 ? latest.killerNickname+" · "+(streak===5?"ACE":streak+"K") : latest.zoneLabel}</span>}
+            {!individual && !winner && !clutch && latest && <span>{streak>1 ? latest.killerNickname+" · "+(streak===5?"ACE":streak+"K") : latest.zoneLabel}</span>}
             {winner && latestRound.clutch && <span>{latestRound.clutch.nickname} · 1 v {latestRound.clutch.size}</span>}
           </div>
         </div>
@@ -5789,7 +5796,7 @@ function RadarImageStage({
   const areaRef = useRef(null);
   const viewBox = getRadarViewBox(mapName, level);
   const bomb = bombSite && location(mapName,"site",bombSite,"plant");
-  const camera = motion?.focus?.victimPositionSeed?.level===level && !compact ? duelCamera(motion.focus, viewBox,motion.live?1.32:1.95):null;
+  const camera = motion?.focus?.victimPositionSeed?.level===level && !compact ? duelCamera(motion.focus, viewBox,motion.live?motion.focus.zoom??1.32:1.95):null;
   const [imageFrame, setImageFrame] = useState({ left: 0, top: 0, width: 0, height: 0 });
 
   useLayoutEffect(() => {
@@ -5838,7 +5845,7 @@ function RadarImageStage({
           top: imageFrame.top,
           width: imageFrame.width,
           height: imageFrame.height,
-          transition: "transform 340ms ease-out, transform-origin 380ms ease-out",
+          transition: motion?.vision?"none":"transform 520ms cubic-bezier(.22,.62,.32,1), transform-origin 480ms ease-out",
           ...camera,
         }}
       >

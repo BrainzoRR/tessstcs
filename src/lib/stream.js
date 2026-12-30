@@ -120,7 +120,7 @@ export function spreadNumbers(points, radius, width, height) {
 
 // Zoom the whole map layer, including the bitmap, deaths, C4 and traces.
 // During a replay keep both endpoints on screen with a fixed, stable camera.
-export function duelCamera(frag, view, limit=1.95) {
+export function duelCamera(frag, view, limit = 1.95) {
   const a = frag?.killerPositionSeed,
     b = frag?.victimPositionSeed;
   if (![a?.x, b?.x, a?.y, b?.y].every(Number.isFinite) || a.level !== b.level) return null;
@@ -133,4 +133,41 @@ export function duelCamera(frag, view, limit=1.95) {
     transform: "scale(" + zoom + ")",
     transformOrigin: center((u(a) + u(b)) / 2) * 100 + "% " + center((v(a) + v(b)) / 2) * 100 + "%",
   };
+}
+
+// Spectator-only edit points in wall time. Merge close exchanges, keep both
+// endpoints framed and pull back for simultaneous fights far apart.
+export function directorPlan(round, plan) {
+  if (!plan) return [];
+  const cuts = [];
+  const clock = (t) => plan.points.find((p) => p.at >= t)?.ms ?? plan.live;
+  for (const b of round.bursts ?? []) {
+    if (b.until <= b.from || b.collateral || b.a.level !== b.b.level) continue;
+    const start = Math.max(plan.intro, clock(b.from) - 620),
+      end = Math.min(plan.live, clock(b.until) + 430);
+    const prev = cuts.at(-1);
+    const points = [b.a, b.b];
+    if (prev && start - prev.end < 350) {
+      prev.end = Math.max(prev.end, end);
+      prev.points.push(...points);
+    } else cuts.push({ start, end, points });
+  }
+  return cuts.map(({ start, end, points }) => {
+    const level = points[0].level;
+    const xs = points.map((p) => p.x),
+      ys = points.map((p) => p.y);
+    const span = Math.max(Math.max(...xs) - Math.min(...xs), Math.max(...ys) - Math.min(...ys));
+    const wide = span > 0.32 || points.some((p) => p.level !== level);
+    return {
+      start,
+      end,
+      focus: wide
+        ? null
+        : {
+            killerPositionSeed: { x: Math.min(...xs), y: Math.min(...ys), level },
+            victimPositionSeed: { x: Math.max(...xs), y: Math.max(...ys), level },
+            zoom: span < 0.12 ? 1.56 : 1.32,
+          },
+    };
+  });
 }
