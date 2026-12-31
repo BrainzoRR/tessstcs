@@ -32,7 +32,7 @@ test("Dust CTs cross below short and reach A via Long ramp, never via the lip", 
       const path = route("Dust", start, goal);
       assert.ok(path.nodes.some((p) => p.under));
       assert.ok(path.nodes.some((p) => p.x * 500 >= 416 && p.y * 500 < 100));
-      assert.ok(path.length < 310);
+      assert.ok(path.length < 312);
       let z = elevation("Dust", start);
       for (let d = 0; d < path.length; d += 0.5) {
         const pos = walk(path, d),
@@ -46,7 +46,7 @@ test("Dust CTs cross below short and reach A via Long ramp, never via the lip", 
 
 test("marked drops are one-way and the Heaven ladder takes time", () => {
   for (const [map, high, low] of [
-    ["Dust", [354, 94], [354, 98]],
+    ["Dust", [370, 94], [370, 98]],
     ["Mirage", [114, 106], [114, 110]],
     ["Mirage", [314, 362], [310, 362]],
   ]) {
@@ -59,7 +59,7 @@ test("marked drops are one-way and the Heaven ladder takes time", () => {
 
 test("underpass, canal and CT crossing keep both directions on the same road, including exact edges", () => {
   for (const [m, a, b, top] of [
-    ["Mirage", [218, 130], [218, 214], [218, 150]],
+    ["Mirage", [218, 130], [218, 202], [218, 150]],
     ["Dust", [286, 114], [350, 114], [314, 114]],
     ["Anubis", [230, 294], [270, 294], [250, 294]],
   ]) {
@@ -82,8 +82,8 @@ test("underpass, canal and CT crossing keep both directions on the same road, in
 });
 
 test("low crates block crouched sight, tall stacks block standing sight and neither is walkable", () => {
-  const a = point([410, 74]),
-    b = point([410, 94]);
+  const a = point([418, 74]),
+    b = point([414, 94]);
   assert.ok(clearLine("Dust", a, b));
   assert.ok(!clearLine("Dust", a, b, 46, 46));
   assert.ok(route("Dust", a, b).length > distance(a, b));

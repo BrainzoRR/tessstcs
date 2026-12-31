@@ -23,7 +23,8 @@ test("Dust mid doors see down mid, but cannot engage through tunnel walls", () =
         assert.equal(clearLine("Dust", b, a), false);
       }
     }
-  assert.ok(clearLine("Dust", point([226, 154]), point([226, 214])));
+  assert.ok(!clearLine("Dust", point([226, 154]), point([226, 214]))); // door leaf
+  assert.ok(clearLine("Dust", point([230, 158]), point([226, 214]))); // through the gap
   assert.ok(!clearLine("Dust", point([234, 166]), point([234, 210]))); // Xbox
   assert.equal(calloutAt("Dust", point([86, 214])).name, "tunnels");
   assert.equal(calloutAt("Dust", point([174, 204])).name, "lower tunnels");

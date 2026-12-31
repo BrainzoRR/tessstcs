@@ -1,6 +1,16 @@
 import masks from "./edges.json" with { type: "json" };
 
 // Synchronous simulation and archive reconstruction have separate graph caches.
+export let geometry11 = false;
+export function withGeometry11(run) {
+  const old = geometry11;
+  geometry11 = true;
+  try {
+    return run();
+  } finally {
+    geometry11 = old;
+  }
+}
 export let legacyGeometry = false;
 export function withLegacyGeometry(run) {
   const old = legacyGeometry;
@@ -103,8 +113,17 @@ const revised = {
   Ancient: { "357,199": [357, 199, 368, 208, 118], "356,196": [356, 196, 372, 208, 176] },
   Anubis: { "332,141": [336, 141, 344, 159, 195] },
 };
+// Keep the old west entry and east exit in v11 replays. The new Lobby
+// entrance is north of the vestibule and Hut opens north onto A.
+const nukeWalls = [
+  ...structures.Nuke.filter(([x, y]) => !(x === 260 && y === 260) && !(x === 204 && y === 252)),
+  [204, 256, 208, 280, wall],
+  [260, 260, 268, 264, wall],
+  [272, 260, 276, 280, wall],
+];
 export function physicalCover(key, boxes) {
-  return [...boxes.map((box) => revised[key]?.[box[0] + "," + box[1]] ?? box), ...(structures[key] ?? [])];
+  const walls = key === "Nuke" && !geometry11 ? nukeWalls : (structures[key] ?? []);
+  return [...boxes.map((box) => revised[key]?.[box[0] + "," + box[1]] ?? box), ...walls];
 }
 export function edgeMasks(map, length) {
   const result = new Uint16Array(length);

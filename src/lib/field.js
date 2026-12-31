@@ -210,7 +210,7 @@ export function highPeek(map, b, bots, actions, at) {
 // Only cardinal, adjacent cells with a finite cover height can be stood on.
 // An assisted climb needs a stationary base on the same floor.
 export function mount(map, b, mate, at) {
-  const { solid, height, open } = graphFor(map);
+  const { solid, height, open, volumes } = graphFor(map);
   const from = b.pos;
   const cell =
     Math.floor(from.y * 125) * 125 + Math.floor(from.x * 125) + (from.level === "lower" ? 15625 : 0);
@@ -233,6 +233,7 @@ export function mount(map, b, mate, at) {
       y: ((Math.floor(i / 125) % 125) + 0.5) / 125,
       lift: solid[i],
     };
+    if (volumes && !clearLine(map, top, top)) continue;
     if (distance(from, top) > b.speed * 0.25 || !clearLine(map, from, top, rise + 12, 12)) continue;
     return {
       kind: boost ? "boost" : "jump",

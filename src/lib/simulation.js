@@ -1,7 +1,7 @@
 import {assignSpawns, opener, readSniper} from "./matchcraft.js";
 import {standings} from "./vrs.js";
 import { adapt, learn } from "./calling.js";
-import {legacyGeometry, withLegacyGeometry} from "./geometry.js";
+import {legacyGeometry, withLegacyGeometry, geometry11, withGeometry11} from "./geometry.js";
 import { classic } from "./terrain.js";
 import { counterPlan, ENGINE } from "./preparation.js";
 import {styles, bookOf,combineCalls,adjustPlan,callWeight} from "./playbook.js";
@@ -1866,7 +1866,9 @@ function settleTeamAfterRound(teamStateInput, options) {
 }
 
 export function simulateRound(teamAStateInput, teamBStateInput, mapName, economy, roundContext) {
-  if(!legacyGeometry && roundContext.version && roundContext.version!==ENGINE)
+  if(!geometry11 && roundContext.version==="11.0.0")
+    return withGeometry11(()=>simulateRound(teamAStateInput,teamBStateInput,mapName,economy,roundContext));
+  if(!geometry11 && !legacyGeometry && roundContext.version && roundContext.version!==ENGINE)
     return withLegacyGeometry(()=>simulateRound(teamAStateInput,teamBStateInput,mapName,economy,roundContext));
   if (hasRandomState()) {
     return simulateRoundInternal(teamAStateInput, teamBStateInput, mapName, economy, roundContext);
@@ -2187,6 +2189,7 @@ function simulateRoundInternal(teamAStateInput, teamBStateInput, mapName, econom
     teamBState: nextTeamB,
     summary: {
       ...(legacyGeometry && {legacyGeometry:true}),
+      ...(geometry11 && {geometry11:true}),
       roundNumber: roundContext.roundNumber,
       displayRound: roundContext.displayRound,
       halfLabel: roundContext.halfLabel,
@@ -2340,7 +2343,8 @@ function markMapWinner(map, match, winnerKey) {
 }
 
 export function stepMatch(matchInput) {
-  if(!legacyGeometry && matchInput.record?.version && matchInput.record.version!==ENGINE)
+  if(!geometry11 && matchInput.record?.version==="11.0.0") return withGeometry11(()=>stepMatch(matchInput));
+  if(!geometry11 && !legacyGeometry && matchInput.record?.version && matchInput.record.version!==ENGINE)
     return withLegacyGeometry(()=>stepMatch(matchInput));
   if (matchInput.status !== "live") return deepClone(matchInput);
   // Old saved live matches acquire a deterministic stream once, without changing

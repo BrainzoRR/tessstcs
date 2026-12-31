@@ -1,5 +1,5 @@
 import {world,replayPortals,centerOf} from "../lib/portals.js";
-import {physicalCover,withLegacyGeometry} from "../lib/geometry.js";
+import {physicalCover,withLegacyGeometry, withGeometry11} from "../lib/geometry.js";
 import { sightPair } from "../lib/studio.js";
 import { readLabel } from "./DecisionReview";
 import { heightCue } from "../lib/navigation.js";
@@ -8,7 +8,8 @@ import { activeSmoke, trace } from "../lib/lineups.js";
 import { title as tacticName } from "./MatchDesk";
 import { spottedBy, individualSight, radarMemory } from "../lib/broadcast.js";
 import { useEffect, useRef } from "react";
-import { positionAt, canSee } from "../lib/movement.js";
+import { tracerEnd } from "../lib/marksmanship.js";
+import { positionAt, canSee, step } from "../lib/movement.js";
 import { spreadNumbers, streamTime } from "../lib/stream.js";
 
 export const palettes = {
@@ -181,6 +182,7 @@ export function Observer({ motion, view, frame, level }) {
     }
 
     let request;
+    const byId = new Map(tracks.map((t) => [t.id, t]));
     const shots = (round.actions ?? []).filter((a) => a.kind === "shot");
     const drops = (round.actions ?? []).filter((a) => a.kind === "drop" && a.pos.level === level);
     // Build the two cover paths once per view. A faint rim follows the
@@ -189,7 +191,10 @@ export function Observer({ motion, view, frame, level }) {
       tall = new Path2D();
     const key=round.mapName + (level === "lower" ? "Lower" : "");
     const changes=round.actions?.filter(e=>e.kind==="portal");
-    const boxes=round.classic || round.legacyGeometry ? cover[key]??[] : physicalCover(key,cover[key]??[]);
+    const walls = () => physicalCover(key, cover[key] ?? []);
+    const boxes = round.classic || round.legacyGeometry
+      ? (cover[key] ?? [])
+      : round.geometry11 ? withGeometry11(walls) : walls();
     const edge = (n) => (Math.ceil((n - 2) / 4) * 4) / 500;
     if (!round.classic)
       for (const [l, t, w, h, z] of boxes) {
@@ -203,6 +208,7 @@ export function Observer({ motion, view, frame, level }) {
       const frame=()=>paint(time);
       if(round.classic)return withClassicTerrain(frame);
       if(round.legacyGeometry)return withLegacyGeometry(frame);
+      if(round.geometry11)return withGeometry11(()=>replayPortals(round.mapName,changes,time,frame));
       return replayPortals(round.mapName,changes,time,frame);
     };
     const paint = (time) => {
@@ -433,7 +439,7 @@ export function Observer({ motion, view, frame, level }) {
         ) {
           ctx.save();
           ctx.setLineDash([3, 3]);
-          line(a.from, a.to, "#ffbe5a", 2);
+          line(a.from, tracerEnd(round.mapName, a.from, a.to, a), "#ffbe5a", 2);
           ctx.restore();
         }
       const firing = new Map();
@@ -449,18 +455,13 @@ export function Observer({ motion, view, frame, level }) {
             time - o.at < 0.15 &&
             ((o.id === burst.t && o.target === burst.ct) || (o.id === burst.ct && o.target === burst.t)),
         );
-        if (!shot && shots.length) continue;
-        const [from, to] = shot?.id === burst.ct ? [b, a] : [a, b];
+        if (!shot && (shots.length || !round.classic)) continue;
+        const tick = shot && Math.ceil(shot.at / step) * step;
+        const from = shot ? positionAt(byId.get(shot.id), tick) : a;
+        const to = shot ? positionAt(byId.get(shot.target), tick) : b;
+        if(from.level!==level || to.level!==level) continue;
         const q = shot ? Math.min(1, (time - shot.at) / 0.09) : 0.5;
-        // Misses fan out with the residual spray. Hits remain anchored to
-        // the actual target and a blocked miss never draws through a wall.
-        const yawError = shot?.recoil?.[0] ?? 0;
-        const miss = (Math.sign(yawError) || 1) * (0.07 + Math.abs(yawError) * 0.12);
-        const impact =
-          shot && !shot.part
-            ? { ...to, x: to.x + (from.y - to.y) * miss, y: to.y + (to.x - from.x) * miss }
-            : to;
-        const tip = canSee(round.mapName, from, impact, clouds) ? impact : to;
+        const tip = tracerEnd(round.mapName, from, to, shot);
         line(from, tip, "#492312", Math.max(2, r * 0.46));
         line(from, tip, shot?.part ? "#ffcf60" : "#fac785ab", Math.max(1.6, r * 0.24));
         circle(x(from) + (x(tip) - x(from)) * q, y(from) + (y(tip) - y(from)) * q, r * 0.31, "#fffde6");

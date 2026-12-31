@@ -1,5 +1,5 @@
 import { obstacle, openPortal } from "./portals.js";
-import { legacyGeometry, withLegacyGeometry } from "./geometry.js";
+import { legacyGeometry, withLegacyGeometry, geometry11, withGeometry11 } from "./geometry.js";
 import { stride } from "./locomotion.js";
 import {
   clearLine,
@@ -282,6 +282,7 @@ export function maneuver(map, b, at, stage, destination, pace, roam) {
 }
 
 export function buildMovement(round) {
+  if (round.geometry11 && !geometry11) return withGeometry11(() => buildMovement(round));
   if (round.legacyGeometry && !legacyGeometry) return withLegacyGeometry(() => buildMovement(round));
   if (round.classic && !classic) return withClassicTerrain(() => buildMovement(round));
   const site = round.plantPoint ?? location(round.mapName, "site", round.plantSite, "plant");

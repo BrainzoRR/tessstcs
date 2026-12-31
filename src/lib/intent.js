@@ -1,5 +1,5 @@
 import { riskAt } from "./threats.js";
-import { legacyGeometry } from "./geometry.js";
+import { geometry11, legacyGeometry } from "./geometry.js";
 import { random } from "./simulationRandom.js";
 import { distance, point, mapLayout, nearestLane, route, walk, clearLine } from "./navigation.js";
 import { sameGround } from "./terrain.js";
@@ -105,12 +105,12 @@ export function prepareIntent(map, b, context, actions) {
 // The angle is fixed map knowledge, independent of where CTs actually are.
 export function stageLobby(map, b) {
   if (map !== "Nuke" || b.ct || b.assigned) return;
-  const door = point(legacyGeometry ? [266, 262] : [206, 266]);
+  const door = point(legacyGeometry ? [266, 262] : geometry11 ? [206, 266] : [210, 250]);
   const path = route(map, b.start, b.anchor);
   for (let d = 0; d <= path.length + 2; d += 2) {
     const p = walk(path, d);
     if (distance(p, door) > (legacyGeometry ? 75 : 12) || !clearLine(map, p, door)) continue;
-    b.anchor = walk(path, Math.max(0, d - 12 - 4 * b.rank));
+    b.anchor = walk(path, Math.max(0, d - (geometry11 || legacyGeometry ? 12 : 16) - 4 * b.rank));
     break;
   }
 }

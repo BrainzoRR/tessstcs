@@ -17,14 +17,40 @@ export function bodyPart(x, z, duck = 0) {
   if (z >= 2 && h < 29 && x <= 8.5 && x >= 0.6) return "legs";
   return null;
 }
+export function projectRay(map, from, to, lateral, z, gap = distance(from, to)) {
+  const delta = (lateral * mapLayout(map).speed) / 250 / Math.max(0.01, gap);
+  const point = { ...to, x: to.x - (to.y - from.y) * delta, y: to.y + (to.x - from.x) * delta };
+  const height = z - Math.min(0, to.lift ?? 0) + elevation(map, to) - elevation(map, point);
+  return { point, height };
+}
+
+// Clip misses on the same 3D segment as combat. Recompute target-relative
+// Z after shortening, even when a sample crosses a stair or a bridge.
+export function tracerEnd(map, from, to, shot) {
+  if (from.level !== to.level) return from;
+  const { point, height } = projectRay(map, from, to, shot?.ray?.x ?? 0, shot?.ray?.z ?? 64);
+  if (shot?.throughCover || clearLine(map, from, point, 64, height)) return point;
+  const eye = elevation(map, from) + 64,
+    dz = elevation(map, point) + height - eye;
+  let lo = 0,
+    hi = 1,
+    tip = from;
+  for (let n = 0; n < 12; n++) {
+    const t = (lo + hi) / 2;
+    const p = { ...from, x: from.x + (point.x - from.x) * t, y: from.y + (point.y - from.y) * t };
+    if (clearLine(map, from, p, 64, eye + dz * t - elevation(map, p))) {
+      lo = t;
+      tip = p;
+    } else hi = t;
+  }
+  return tip;
+}
 export function resolveRay(map, from, to, lateral, z, g, allowCover = true) {
   const gap = distance(from, to);
   if (gap < 0.01 || from.level !== to.level) return null;
   const part = bodyPart(lateral, z, Math.min(0, to.lift ?? 0));
   if (!part) return null;
-  const delta = (lateral * mapLayout(map).speed) / 250 / gap;
-  const point = { ...to, x: to.x - (to.y - from.y) * delta, y: to.y + (to.x - from.x) * delta };
-  const height = z - Math.min(0, to.lift ?? 0) + elevation(map, to) - elevation(map, point);
+  const { point, height } = projectRay(map, from, to, lateral, z, gap);
   if (clearLine(map, from, point, 64, height)) return part;
   if (!allowCover || g.pen < 0.7 || (g.capacity <= 20 && g.id !== "AWP") || !clearLine(map, from, to))
     return null;

@@ -28,7 +28,8 @@ import profiles from "../src/lib/routeProfiles.json" with { type: "json" };
 
 const run = (fn) => withRandomState(createRandomState("realism10"), fn);
 const context = { round: 1, mapIndex: 0, pressure: 0 };
-const mid = (y) => point([226, y]);
+// The door leaf crosses x=226. Use the clear corridor south of the doors for gun mechanics.
+const mid = (y) => point([222, y + 32]);
 function actor(id, y = 154) {
   const p = {
     id,
@@ -183,8 +184,8 @@ test("neither AWP nor blind fire can shoot from Dust doors to B tunnels or betwe
     for (const x of [54, 82, 110, 134, 154, 186])
       for (const z of [16, 45, 65]) {
         const enemy = point([x, 214]);
-        assert.equal(resolveRay("Dust", mid(y), enemy, 0, z, awp), null);
-        assert.equal(checkBlindRay("Dust", mid(y), enemy, enemy, { x: 0, z }), null);
+        assert.equal(resolveRay("Dust", point([226, y]), enemy, 0, z, awp), null);
+        assert.equal(checkBlindRay("Dust", point([226, y]), enemy, enemy, { x: 0, z }), null);
       }
   assert.equal(resolveRay("Nuke", mid(154), point([226, 214], "lower"), 0, 65, awp), null);
   assert.equal(resolveRay("Dust", mid(154), mid(214), 0, 65, awp), "head");
@@ -256,7 +257,7 @@ test("the observer catches a fabricated hit even when the players have line of s
 
 test("opposite Nuke transitions yield a landing without teleporting or shooting through the floor", () => {
   const lower = point([258, 306], "lower"),
-    upper = point([274, 302]);
+    upper = point([278, 302]);
   const a = actor("up"),
     b = actor("down");
   const advanceToDoor = (bot, from, to) => {
