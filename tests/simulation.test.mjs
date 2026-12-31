@@ -557,6 +557,7 @@ test("a clutch improves confidence, slumps are bounded and coaching helps recove
   assert.equal(p.missedPicks,0);
 });
 
+import { replayPortals } from "../src/lib/portals.js";
 import { canSee, advance, order, step } from "../src/lib/movement.js";
 import { clearLine, point } from "../src/lib/navigation.js";
 
@@ -583,6 +584,8 @@ test("close visible opponents stop for combat and every frag has an unobstructed
   for (const map of [...MAP_POOL,"Overpass"]) for (let i=0;i<6;i++) {
     const {summary:s}=runRound("contact-replay-"+i,roundInputs(),map);
     const {tracks}=buildMovement(JSON.parse(JSON.stringify(s)));
+    const panels=s.actions.filter(a=>a.kind==="portal");
+    const visible=(a,b,t)=>replayPortals(map,panels,t,()=>canSee(map,a,b,clouds(t)));
     const areas=s.timeline.filter(e=>e.pos && e.until);
     for (const burst of s.bursts) assert.ok(Number.isFinite(burst.edge), "duel readiness must survive JSON save and restore");
     for (const e of areas) {
@@ -608,7 +611,7 @@ test("close visible opponents stop for combat and every frag has an unobstructed
         assert.ok(canSee(map,a,b,[]) && !canSee(map,a,b,clouds(kill.elapsed)));
         continue;
       }
-      assert.ok(canSee(map,a,b,clouds(kill.elapsed)));
+      assert.ok(visible(a,b,kill.elapsed));
       const burst=s.bursts.find(f=>f.until===kill.elapsed && [f.ct,f.t].includes(shooter.id)
         && [f.ct,f.t].includes(victim.id));
       assert.ok(burst && burst.from<burst.until);
@@ -618,7 +621,7 @@ test("close visible opponents stop for combat and every frag has an unobstructed
     for(let at=0;at<s.endedAt;at+=step) {
       const live=tracks.filter(t=>t.death>at).map(t=>({...t,pos:positionAt(t,at)}));
       for (const a of live.filter(t=>t.side==="T")) for (const b of live.filter(t=>t.side==="CT")) {
-        if (distance(a.pos,b.pos)>36 || !canSee(map,a.pos,b.pos,clouds(at))) continue;
+        if (distance(a.pos,b.pos)>36 || !visible(a.pos,b.pos,at)) continue;
         contacts++;
         // A second attacker may be holding the same enemy for a trade.
         assert.ok(s.bursts.some(f=>f.from<=at && at<=f.until && (f.ct===b.id || f.t===a.id)),

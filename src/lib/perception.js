@@ -1,3 +1,4 @@
+import { riskAt } from "./threats.js";
 import { random } from "./simulationRandom.js";
 import { distance, point, clearLine, walk, route, nearestLane } from "./navigation.js";
 import { elevation, sameGround } from "./terrain.js";
@@ -6,8 +7,8 @@ import { canSee } from "./movement.js";
 
 // Positions are on a 500px overview. Convert distance to approximate seconds
 // of running so that the same cue has a similar range on different maps.
-const radius = { pickup: 1.55, step: 2.7, reload: 1.65, land: 3.35, plant: 3.5 };
-const priority = { pickup: 2, step: 1, land: 2, reload: 3, plant: 4 };
+const radius = { breach: 3.2, tracer: 4.3, pickup: 1.55, step: 2.7, reload: 1.65, land: 3.35, plant: 3.5 };
+const priority = { breach: 3, tracer: 3, pickup: 2, step: 1, land: 2, reload: 3, plant: 4 };
 
 export function movementNoise(map, bot, before, at) {
   const fall = elevation(map, before) - elevation(map, bot.pos);
@@ -42,7 +43,15 @@ export function hear(map, source, cue, squad, at, actions) {
     if (old && at - old.at < 1.25 && priority[old.cue] >= priority[cue]) continue;
     const band = !separated ? "level" : dz > 0 ? "above" : "below";
     const misread = listener.motor && random() < listener.style.error * (separated ? 1 : 0.45);
-    const cell = misread ? 68 : separated ? 48 : 32;
+    const cell = misread
+      ? 68
+      : separated
+        ? 48
+        : listener.physical && (cue === "plant" || cue === "tracer")
+          ? cue === "plant"
+            ? 8
+            : 12
+          : 32;
     const center = (n) => Math.min(498, (Math.floor((n * 500) / cell) + 0.5) * cell);
     const pos = point([center(source.pos.x), center(source.pos.y)], source.pos.level);
     inform(
@@ -104,6 +113,7 @@ export function checkAngles(map, bot, at, clouds, actions) {
   if (bot.scan?.path !== bot.path) bot.scan = null;
   if (!bot.scan || at >= bot.scan.next) {
     const angles = scanAngles(map, bot, clouds);
+    if (bot.physical && angles.length > 1) angles.sort((a, b) => riskAt(bot, b, at) - riskAt(bot, a, at));
     if (bot.style && angles.length && random() < bot.style.error) {
       angles.shift();
       bot.missedUntil = at + 0.75;
@@ -125,7 +135,25 @@ export function checkAngles(map, bot, at, clouds, actions) {
   if (!aim || distance(bot.pos, aim) < 4) return false;
   if (bot.pro && at === scan.start && at >= (bot.nextClear ?? 0)) {
     bot.nextClear = at + 2;
-    const wide = bot.sniper || (bot.traits.aggression > 0 && !bot.quiet);
+    const danger = riskAt(bot, aim, at);
+    const wide = bot.sniper || (bot.traits.aggression > 0 && !bot.quiet && danger < 0.35);
+    if (
+      bot.physical &&
+      !bot.urgent &&
+      !bot.lift?.top &&
+      !(at < bot.lift?.end) &&
+      !bot.baseFor &&
+      !wide &&
+      bot.gun.id !== "AWP" &&
+      (danger > 0.28 || (bot.style.patience > 0.68 && random() < 0.18))
+    ) {
+      bot.lift = { id: bot.id, kind: "duckPeek", at: at + 0.25, end: at + 1, height: -16, aim };
+      actions.push(bot.lift);
+    }
+    if (bot.physical && wide && bot.style.risk > 0.72 && bot.traits.movement > 0.65) {
+      bot.sprintUntil = at + 0.5;
+      actions.push({ id: bot.id, kind: "fastPeek", at, aim });
+    }
     if (wide) bot.swingUntil = at + 0.5;
     else bot.slowUntil = at + 0.5;
     actions.push({ at, id: bot.id, kind: wide ? "wideSwing" : "slice", aim });

@@ -1,3 +1,5 @@
+import { riskAt } from "./threats.js";
+import { legacyGeometry } from "./geometry.js";
 import { random } from "./simulationRandom.js";
 import { distance, point, mapLayout, nearestLane, route, walk, clearLine } from "./navigation.js";
 import { sameGround } from "./terrain.js";
@@ -103,11 +105,11 @@ export function prepareIntent(map, b, context, actions) {
 // The angle is fixed map knowledge, independent of where CTs actually are.
 export function stageLobby(map, b) {
   if (map !== "Nuke" || b.ct || b.assigned) return;
-  const door = point([266, 262]);
+  const door = point(legacyGeometry ? [266, 262] : [206, 266]);
   const path = route(map, b.start, b.anchor);
   for (let d = 0; d <= path.length + 2; d += 2) {
     const p = walk(path, d);
-    if (distance(p, door) > 75 || !clearLine(map, p, door)) continue;
+    if (distance(p, door) > (legacyGeometry ? 75 : 12) || !clearLine(map, p, door)) continue;
     b.anchor = walk(path, Math.max(0, d - 12 - 4 * b.rank));
     break;
   }
@@ -163,7 +165,15 @@ export function planContest(map, squad, carrier, at, deadline, actions, zones) {
     }
     if (map === "Nuke" && !b.ct && at < 24 && !b.memory.size) continue;
     b.nextContest = at + 5;
-    if (b.memory.size > 1 || random() < b.pause + 0.22 * (1 - b.style.risk)) continue;
+    if (
+      b.physical &&
+      b.advantage > 0 &&
+      (b.advantage > 1 ||
+        !squad.some((m) => m !== b && m.p.alive && !m.engaged && distance(b.pos, m.pos) < 35))
+    )
+      continue;
+    if (b.memory.size > 1 || random() < b.pause + 0.22 * (1 - b.style.risk) - (b.advantage < 0 ? 0.16 : 0))
+      continue;
     const line = b.line;
     const i = at >= 53 ? 7 : 4;
     const next =
@@ -174,6 +184,12 @@ export function planContest(map, squad, carrier, at, deadline, actions, zones) {
     const path = route(map, b.pos, next || approach);
     const goal = walk(path, Math.min(path.length, 12 + 23 * b.style.risk));
     if (distance(goal, b.pos) < 6 || !sameGround(map, b.pos, goal)) continue;
+    if (b.physical && riskAt(b, goal, at) > 0.26 && b.advantage >= 0) {
+      b.coverUntil = at + 1;
+      b.coverAim = goal;
+      actions.push({ at, id: b.id, kind: "respectAngle", aim: goal });
+      continue;
+    }
     b.challenge = { kind: "takeSpace", goal, until: at + 3.5 };
     b.nextContest = at + 8 + Math.round(6 * b.style.patience);
     actions.push({ at, id: b.id, kind: "takeSpace", aim: goal, lane: b.lane });

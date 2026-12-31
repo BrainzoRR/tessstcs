@@ -1,3 +1,4 @@
+import { remember } from "./threats.js";
 import { random } from "./simulationRandom.js";
 import { distance, location, mapLayout, nearestLane, point, route, clearLine } from "./navigation.js";
 import { sighting } from "./calling.js";
@@ -7,6 +8,7 @@ import { elevation } from "./terrain.js";
 // Store an immutable last-known point, never a reference to a moving actor.
 export function inform(observer, squad, report, at) {
   const fact = { ...report, at, pos: { ...report.pos } };
+  remember(observer, fact);
   observer.memory.set(report.key, fact);
   if (observer.reports && fact.kind === "visual")
     observer.reports.push({ kind: "intel", id: observer.id, at, target: fact.key, pos: fact.pos, seen: at });
@@ -32,7 +34,21 @@ export function inform(observer, squad, report, at) {
     const due = at + late + extra + delay * (1 - (observer.bonds?.[mate.id] ?? 0) * 0.25);
     // Faster callers may overtake older radio messages.
     const index = mate.radio.findIndex((message) => message.due > due);
-    mate.radio.splice(index < 0 ? mate.radio.length : index, 0, { fact: shared, due });
+    let message = shared;
+    if (mate.physical && late && report.kind === "visual") {
+      const yaw = random() * 2 * Math.PI;
+      const bound = (v) => Math.min(0.998, Math.max(0.002, v));
+      message = {
+        ...shared,
+        velocity: undefined,
+        pos: {
+          ...shared.pos,
+          x: bound(shared.pos.x + 0.027 * Math.cos(yaw)),
+          y: bound(shared.pos.y + 0.027 * Math.sin(yaw)),
+        },
+      };
+    }
+    mate.radio.splice(index < 0 ? mate.radio.length : index, 0, { fact: message, due });
   }
 }
 
@@ -41,6 +57,7 @@ export function recall(bot, at) {
     const { fact } = bot.radio.shift();
     const old = bot.memory.get(fact.key);
     if ((bot.cleared?.get(fact.key) ?? -1) < fact.at && (!old || old.at < fact.at)) {
+      remember(bot, fact);
       bot.memory.set(fact.key, fact);
       if (bot.reports && fact.kind === "visual")
         bot.reports.push({ kind: "intel", id: bot.id, at, target: fact.key, pos: fact.pos, seen: fact.at });

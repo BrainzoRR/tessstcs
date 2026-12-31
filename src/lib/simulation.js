@@ -1,6 +1,7 @@
 import {assignSpawns, opener, readSniper} from "./matchcraft.js";
 import {standings} from "./vrs.js";
 import { adapt, learn } from "./calling.js";
+import {legacyGeometry, withLegacyGeometry} from "./geometry.js";
 import { classic } from "./terrain.js";
 import { counterPlan, ENGINE } from "./preparation.js";
 import {styles, bookOf,combineCalls,adjustPlan,callWeight} from "./playbook.js";
@@ -1865,6 +1866,8 @@ function settleTeamAfterRound(teamStateInput, options) {
 }
 
 export function simulateRound(teamAStateInput, teamBStateInput, mapName, economy, roundContext) {
+  if(!legacyGeometry && roundContext.version && roundContext.version!==ENGINE)
+    return withLegacyGeometry(()=>simulateRound(teamAStateInput,teamBStateInput,mapName,economy,roundContext));
   if (hasRandomState()) {
     return simulateRoundInternal(teamAStateInput, teamBStateInput, mapName, economy, roundContext);
   }
@@ -1920,7 +1923,7 @@ function simulateRoundInternal(teamAStateInput, teamBStateInput, mapName, econom
   counterPlan(teamStates[ctKey],mapName,defense);
   const awareness = !classic && roundContext.version !== "6.0.0";
   const pro=awareness && !["7.0.0","8.0.0"].includes(roundContext.version);
-  const modern=pro && roundContext.version!=="9.0.0" ? {round:roundContext.roundNumber??1,pressure,mapIndex:roundContext.mapIndex??0}:null;
+  const modern=pro && roundContext.version!=="9.0.0" ? {physical:!legacyGeometry,round:roundContext.roundNumber??1,pressure,mapIndex:roundContext.mapIndex??0}:null;
   if (awareness) {
     for (const k of [ctKey,tKey]) adapt(teamStates[k],plans[k],roundContext.timeoutCalled===k);
   }
@@ -2029,7 +2032,7 @@ function simulateRoundInternal(teamAStateInput, teamBStateInput, mapName, econom
       elapsed=at;
       const seeds=actor.ct?{T:other.pos,CT:event.origin}:{T:event.origin,CT:other.pos};
       const death=resolveDuelEvent({winner:thrower,loser:player,winnerTeamKey:actor.team,loserTeamKey:other.team,teamStates,
-        shot:event.smoke?{damage,smoke:true,part:"chest",weapon:event.weapon}:{damage,grenade:event.grenade,thrownAt:event.thrownAt,part:"blast"},phase:event.smoke?"prefire":"utility",range:"mid",...sightline(mapName,seeds.T,seeds.CT),seeds,
+        shot:event.smoke?{damage,smoke:true,part:modern?.physical?(event.part??"chest"):"chest",weapon:event.weapon}:{damage,grenade:event.grenade,thrownAt:event.thrownAt,part:"blast"},phase:event.smoke?"prefire":"utility",range:"mid",...sightline(mapName,seeds.T,seeds.CT),seeds,
         logs,elapsed,roundFlags,firstKillTaken:!!lastDeath,flashSupport:at<=other.blindUntil?other.flasher:null,
         lastDeath,tacticalPenalty,timeline});
       maybeClutch(tKey,ctKey);maybeClutch(ctKey,tKey);
@@ -2183,6 +2186,7 @@ function simulateRoundInternal(teamAStateInput, teamBStateInput, mapName, econom
     teamAState: nextTeamA,
     teamBState: nextTeamB,
     summary: {
+      ...(legacyGeometry && {legacyGeometry:true}),
       roundNumber: roundContext.roundNumber,
       displayRound: roundContext.displayRound,
       halfLabel: roundContext.halfLabel,
@@ -2336,6 +2340,8 @@ function markMapWinner(map, match, winnerKey) {
 }
 
 export function stepMatch(matchInput) {
+  if(!legacyGeometry && matchInput.record?.version && matchInput.record.version!==ENGINE)
+    return withLegacyGeometry(()=>stepMatch(matchInput));
   if (matchInput.status !== "live") return deepClone(matchInput);
   // Old saved live matches acquire a deterministic stream once, without changing
   // completed archives. Each returned state owns its stream (input is immutable).

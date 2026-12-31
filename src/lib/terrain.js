@@ -1,3 +1,5 @@
+import { legacyGeometry } from "./geometry.js";
+import { floorOffset } from "./survey.js";
 import { surface } from "./surfaces.js";
 
 // Plan coordinates use the untrimmed 500px overview. Vertical distances are
@@ -14,8 +16,16 @@ const ramp = (n, start, end) => Math.min(1, Math.max(0, (n - start) / (end - sta
 // Drawn independently from the movement mask. Do not infer Z from image color.
 export function floorZ(map, x, y, lower = false, under = false) {
   if (!classic) {
+    if (!legacyGeometry && map === "Nuke" && lower && x >= 332) {
+      // Secret has a level landing at -640, then a short flight to -560.
+      // The remaining climb to the yard is the timed upper-floor link.
+      return -640 + 80 * ramp(4 * Math.floor(y / 4) + 2, 354, 366);
+    }
     // Movement, line traces and interpolated positions agree on cell boundaries.
-    return surface(map, 4 * Math.floor(x / 4) + 2, 4 * Math.floor(y / 4) + 2, lower, under);
+    return (
+      surface(map, 4 * Math.floor(x / 4) + 2, 4 * Math.floor(y / 4) + 2, lower, under, !legacyGeometry) +
+      (legacyGeometry || lower || under ? 0 : floorOffset(map, x, y))
+    );
   }
   switch (map) {
     case "Dust":

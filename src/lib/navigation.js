@@ -1,3 +1,5 @@
+import { obstacle } from "./portals.js";
+import { physicalCover, legacyGeometry, edgeMasks, clipsEdge } from "./geometry.js";
 import { classic, crossings, cover, floorZ, elevation } from "./terrain.js";
 import grids from "./routeGrid.json" with { type: "json" };
 import { resolveRadarPosition, spawnInRadarRegion } from "./radar.js";
@@ -160,6 +162,7 @@ export function location(map, zone, site, seed) {
 
 const size = 125;
 const count = size * size;
+const archiveGraphs = new Map();
 const currentGraphs = new Map(),
   classicGraphs = new Map();
 // Synchronous A* shares a scratchpad. Tags avoid clearing the grid per search.
@@ -216,10 +219,12 @@ const center = (i, bridge) => ({
 });
 export const distance = (a, b) => 500 * Math.sqrt((a.x - b.x) ** 2 + (a.y - b.y) ** 2);
 export function graphFor(map) {
-  const graphs = classic ? classicGraphs : currentGraphs;
+  const graphs = classic ? classicGraphs : legacyGeometry ? archiveGraphs : currentGraphs;
   if (graphs.has(map)) return graphs.get(map);
   const bridge = crossings[map];
   const open = new Uint8Array(map === "Nuke" || bridge ? count * 2 : count);
+  const fine = !classic && !legacyGeometry;
+  const boundary = fine ? edgeMasks(map, open.length) : null;
   const height = new Float32Array(open.length);
   const metal = new Uint8Array(open.length);
   const solid = new Float32Array(open.length);
@@ -239,13 +244,18 @@ export function graphFor(map) {
         open[count + (y / 4) * size + x / 4] = 1;
       }
   }
+  const pieces = ["", "Lower"].map((suffix) => {
+    const key = map + suffix,
+      boxes = cover[key] ?? [];
+    return fine ? physicalCover(key, boxes) : boxes;
+  });
   for (let i = 0; i < open.length; i++) {
     if (!open[i]) continue;
     const pos = center(i, bridge);
     const x = Math.round(pos.x * 500),
       y = Math.round(pos.y * 500);
     height[i] = floorZ(map, x, y, pos.level === "lower", pos.under);
-    for (const [x0, y0, x1, y1, h, material] of cover[map + (pos.level === "lower" ? "Lower" : "")] ?? []) {
+    for (const [x0, y0, x1, y1, h, material] of pieces[Number(pos.level === "lower")]) {
       if (x >= x0 && x < x1 && y >= y0 && y < y1) {
         open[i] = 0;
         solid[i] = h;
@@ -253,6 +263,7 @@ export function graphFor(map) {
       }
     }
   }
+  if (boundary) for (let i = 0; i < open.length; i++) if (boundary[i] & 0x660) open[i] = 0;
   const nearest = (p) => {
     const mid =
       (p.level === "lower" || p.under ? count : 0) + Math.floor(p.y * size) * size + Math.floor(p.x * size);
@@ -296,9 +307,23 @@ export function graphFor(map) {
     ]) {
       for (let y = y0; y <= y1; y += 4)
         for (let x = x0; x <= x1; x += 4) {
+          if (
+            fine &&
+            ((y === 306 && x >= 262 && x <= 270) ||
+              (x === 258 && y >= 266 && y <= 278) ||
+              (y === 286 && x < 258) ||
+              (y === 282 && x >= 230 && x <= 238) ||
+              (y === 250 && x >= 222 && x <= 246))
+          )
+            continue;
           if (!classic && x === 310 && y >= 226 && y <= 230) continue;
           open[Math.floor(y / 4) * size + Math.floor(x / 4)] = 0;
         }
+    }
+    if (fine) {
+      for (const x of [262, 266, 270]) open[77 * size + Math.floor(x / 4)] = 0;
+      // Seal the old north entrance and open the real lobby approach.
+      for (const y of [262, 266, 270, 274, 278]) open[Math.floor(y / 4) * size + 64] = Number(y >= 266);
     }
     if (!classic) {
       // Heaven ladder. Neither the rafters nor the shaft is a walkable ramp.
@@ -347,6 +372,12 @@ export function graphFor(map) {
   // treads. A diagonal must pass both orthogonal routes AND the rise test.
   function neighbor(at, dir) {
     const n = adjacent(at, dir);
+    if (boundary && (boundary[at] || boundary[n])) {
+      const dx = Math.abs(dir) === 1 ? dir * 4 : 0,
+        dy = Math.abs(dir) === 1 ? 0 : Math.sign(dir) * 4;
+      if (clipsEdge(boundary[at], 2, 2, dx, dy, 0, 0.5) || clipsEdge(boundary[n], 2, 2, -dx, -dy, 0, 0.5))
+        return -1;
+    }
     if (!classic && Math.abs(height[n] - height[at]) > 32) return -1;
     return n;
   }
@@ -416,6 +447,14 @@ export function graphFor(map) {
           (classic || Math.abs(height[at + dx + dy] - height[at]) <= 32) &&
           open[horizontal] &&
           open[vertical] &&
+          (!boundary ||
+            !(boundary[at] || boundary[at + dx + dy] || boundary[horizontal] || boundary[vertical]) ||
+            !(
+              clipsEdge(boundary[at], 2, 2, 4 * dx, (4 * dy) / size, 0, 0.5) ||
+              clipsEdge(boundary[at + dx + dy], 2, 2, -4 * dx, (-4 * dy) / size, 0, 0.5) ||
+              clipsEdge(boundary[horizontal], 2 - 4 * dx, 2, 4 * dx, (4 * dy) / size, 0.5, 0.5) ||
+              clipsEdge(boundary[vertical], 2, 2 - (4 * dy) / size, 4 * dx, (4 * dy) / size, 0.5, 0.5)
+            )) &&
           neighbor(vertical, dx) === at + dx + dy &&
           neighbor(horizontal, dy) === at + dx + dy
         )
@@ -429,6 +468,7 @@ export function graphFor(map) {
   }
   const graph = {
     links,
+    boundary,
     open,
     nearest,
     height,
@@ -586,11 +626,12 @@ export function spawn(map, side, slot) {
 export function clearLine(map, a, b, eye = 64, target = 64, penetration = null) {
   if (a.level !== b.level || ![a.x, a.y, b.x, b.y].every((n) => Number.isFinite(n) && n >= 0 && n < 1))
     return false;
+  if (obstacle(map, a, b)) return false;
   if (a.x > b.x || (a.x === b.x && a.y > b.y)) {
     [a, b] = [b, a];
     [eye, target] = [target, eye];
   }
-  const { open, height, solid, metal, bridge } = graphFor(map);
+  const { open, height, solid, metal, bridge, boundary } = graphFor(map);
   const x = a.x * size,
     y = a.y * size,
     dx = b.x * size - x,
@@ -616,13 +657,32 @@ export function clearLine(map, a, b, eye = 64, target = 64, penetration = null) 
       if (Math.max(za, zb) < deck - 12) i += count;
       else if (Math.min(za, zb) < deck + 3) return true;
     }
+    if (
+      boundary?.[i] &&
+      clipsEdge(
+        boundary[i],
+        (x - (i % size)) * 4,
+        (y - Math.floor((i % count) / size)) * 4,
+        dx * 4,
+        dy * 4,
+        enter,
+        exit,
+      )
+    )
+      return true;
     const floor = height[i];
     const low = Math.min(za, zb) - floor;
     if (low > (open[i] ? 3 : solid[i])) return false;
     // Only the low, modelled cover pieces qualify. A full-height wall,
     // a floor or a bridge deck always stops the ray, even for an AWP.
     if (!penetration || open[i] || low <= 3 || solid[i] > 54) return true;
-    const width = (exit - enter) * penetration.length;
+    // Integrate only the length actually inside the volume. A steep shot
+    // grazing the top exits the material before the far face of this cell.
+    const fraction =
+      penetration.spatial && Math.max(za, zb) > floor + solid[i]
+        ? Math.max(0, (floor + solid[i] - Math.min(za, zb)) / Math.abs(zb - za))
+        : 1;
+    const width = (exit - enter) * penetration.length * fraction;
     if (penetration.layered && width > 0) {
       penetration.thickness += width;
       penetration.material = metal[i] ? "metal" : (penetration.material ?? "wood");

@@ -1,3 +1,4 @@
+import {KillInspector,DemoComparison} from "./Inspection";
 import {highlights,studio,reelMs,clipMs,clipTime} from "../lib/studio.js";
 import {playCrowd} from "../lib/arena.js";
 import { MatchInsights, RoundAudit } from "./MatchInsights";
@@ -476,6 +477,8 @@ function Playback({ maps, ru }) {
       </div>
       <Film clock={clock} round={r} ru={ru} vision={vision} xray={xray} />
       <Studio rounds={list} ru={ru} />
+      {!r.classic && !r.legacyGeometry && <KillInspector key={map+"-"+round} round={r} ru={ru} jump={t=>{setPlay(false);seek(t)}}/>}
+      <DemoComparison key={r.mapName} round={r} ru={ru} at={at} jump={t=>{setPlay(false);seek(t)}}/>
       <RoundAudit round={r} ru={ru} jump={t=>{setPlay(false);seek(t)}} />
       <DecisionReview round={r} ru={ru} at={at} jump={t=>{setPlay(false);seek(t)}} />
       <small>
@@ -520,7 +523,7 @@ export function Review({ results, ru }) {
         <b>
           {ru ? "Протокол серии" : "Series record"} · v{record.version}
         </b>
-        {[ENGINE,"9.0.0","8.0.0","7.0.0","6.0.0","5.0.0","4.0.0"].includes(record.version) && (
+        {[ENGINE,"10.0.0","9.0.0","8.0.0","7.0.0","6.0.0","5.0.0","4.0.0"].includes(record.version) && (
           <button disabled={busy} onClick={load}>
             {busy
               ? ru
@@ -559,7 +562,7 @@ export function Review({ results, ru }) {
       {results.maps?.length > 0 && results.maps.every((m) =>
         m.rounds?.every((r) => r.playerRoundStats && r.sides && r.timeline)
       ) && <MatchInsights results={results} ru={ru} />}
-      {![ENGINE,"9.0.0","8.0.0","7.0.0","6.0.0","5.0.0","4.0.0"].includes(record.version) && (
+      {![ENGINE,"10.0.0","9.0.0","8.0.0","7.0.0","6.0.0","5.0.0","4.0.0"].includes(record.version) && (
         <p>{ru ? "Для повтора нужна исходная версия движка" : "Original engine version required"}</p>
       )}
       {error && (

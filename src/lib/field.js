@@ -143,6 +143,7 @@ export function sweepCorner(map, b, at, actions) {
   actions.push({ kind: "shoulder", at, id: b.id, end: at + 1.25 });
 }
 
+import { physicalCover } from "./geometry.js";
 import { graphFor } from "./navigation.js";
 import { cover, elevation } from "./terrain.js";
 // A short jump check next to a reachable crate, or a supported peek.
@@ -161,7 +162,8 @@ export function highPeek(map, b, bots, actions, at) {
   b.probedHigh = true;
   const x = b.pos.x * 500,
     y = b.pos.y * 500;
-  const crate = cover[map + (b.pos.level === "lower" ? "Lower" : "")].find(
+  const key = map + (b.pos.level === "lower" ? "Lower" : "");
+  const crate = (b.physical ? physicalCover(key, cover[key]) : cover[key]).find(
     ([l, t, r, d, h]) => h <= 112 && Math.hypot(Math.max(0, l - x, x - r), Math.max(0, t - y, y - d)) < 13,
   );
   if (!crate) return;

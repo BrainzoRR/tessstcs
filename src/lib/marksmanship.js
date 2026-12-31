@@ -1,5 +1,7 @@
 import { random } from "./simulationRandom.js";
 import { clearLine, distance, mapLayout } from "./navigation.js";
+import { legacyGeometry } from "./geometry.js";
+import { obstacle, openPortal } from "./portals.js";
 import { elevation } from "./terrain.js";
 
 // Project the view ray onto the vertical plane through the target. Widths
@@ -27,11 +29,20 @@ export function resolveRay(map, from, to, lateral, z, g, allowCover = true) {
   if (!allowCover || g.pen < 0.7 || (g.capacity <= 20 && g.id !== "AWP") || !clearLine(map, from, to))
     return null;
   const ray = { length: gap, max: g.id === "AWP" ? 8 : 4 * g.pen, used: 0, layered: true, thickness: 0 };
+  if (!legacyGeometry) {
+    const scale = mapLayout(map).speed / 250;
+    ray.spatial = true;
+    ray.length = Math.hypot(
+      distance(from, point),
+      scale * (height + elevation(map, point) - 64 - elevation(map, from)),
+    );
+  }
   if (!clearLine(map, from, point, 64, height, ray) || !ray.used) return null;
   g.throughCover = true;
   g.barrier = {
     material: ray.material,
     thickness: +ray.thickness.toFixed(2),
+    ...(ray.spatial && { units: +((ray.thickness * 250) / mapLayout(map).speed).toFixed(1) }),
     retained: Math.max(0.14, 0.79 - (0.65 * ray.used) / ray.max),
   };
   return part;
@@ -71,19 +82,48 @@ export function fireRay(map, bot, target, burst, gap, skill, when, moving, patte
     (pattern.transfer ? 1.32 : 1);
   const duck = Math.min(0, target.pos.lift ?? 0);
   const kick = depth * 0.012;
-  const x = noise() * spread + drift + residual + pattern.recoil[0] * kick;
-  const z = (contact.high ? 64 : 46) + duck + noise() * spread * 1.03 + pattern.recoil[1] * kick;
+  const x = (contact.aim?.[0] ?? 0) + noise() * spread + drift + residual + pattern.recoil[0] * kick;
+  const z =
+    (contact.aim && (contact.aim[1] !== 46 || !contact.high) ? contact.aim[1] : contact.high ? 64 : 46) +
+    duck +
+    noise() * spread * 1.03 +
+    pattern.recoil[1] * kick;
   g.ray = { x: canonical(+x.toFixed(2)), z: canonical(+z.toFixed(2)) };
+  if (bot.physical) {
+    const pane = obstacle(map, bot.pos, target.pos, true);
+    if (pane?.[1] === "glass") openPortal(pane, bot.id, when, bot.reports, "shot");
+  }
   return resolveRay(map, bot.pos, target.pos, g.ray.x, g.ray.z, g);
 }
 
-export function acquireSight(bot, target, at) {
+// Project the target silhouette onto the actual firing plane. A visible
+// head over a stack is not permission to hit a hidden torso.
+export function exposedParts(map, from, to) {
+  const d = distance(from, to);
+  if (d < 0.01 || from.level !== to.level) return [];
+  const visible = [];
+  for (const [x, z] of [
+    [0, 65],
+    [0, 46],
+    [-10, 47],
+    [10, 47],
+    [4, 20],
+  ]) {
+    if (resolveRay(map, from, to, x, z + Math.min(0, to.lift ?? 0), null, false)) visible.push([x, z]);
+  }
+  return visible;
+}
+export function acquireSight(bot, target, at, map) {
   const yaw = Math.atan2(target.pos.y - bot.pos.y, target.pos.x - bot.pos.x);
   const miss = Math.atan2(Math.sin((bot.facing?.yaw ?? yaw) - yaw), Math.cos((bot.facing?.yaw ?? yaw) - yaw));
   const m = target.motor;
   // Lateral velocity from the just completed stride, never a future path.
   const cross = m.at === at ? ((Math.cos(yaw) * m.vy - Math.sin(yaw) * m.vx) * 250) / target.speed : 0;
+  const exposed = bot.physical && map && exposedParts(map, bot.pos, target.pos);
+  const aim =
+    exposed?.length && exposed.length < 5 ? (exposed.find(([x, z]) => !x && z === 46) ?? exposed[0]) : null;
   return {
+    ...(aim && { aim, visible: exposed.length }),
     high: bot.gun.id !== "AWP" && random() < 0.17 + bot.style.precision * 0.34,
     cross: canonical(cross * 0.12),
     error: canonical(bound(miss, -1, 1) * 18),
