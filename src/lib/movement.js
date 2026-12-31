@@ -1,3 +1,4 @@
+import { stride } from "./locomotion.js";
 import {
   clearLine,
   distance,
@@ -164,11 +165,37 @@ export function hold(b) {
   b.leg = null;
 }
 
+// Nuke links have no intermediate playable floor. If two players are
+// physically blocking opposite ends, one must step away from the mouth
+// before the other can finish the transition. No sight or radio call
+// crosses the floor. A stationary guard is never displaced by this rule.
+function yieldLanding(map, b, other, at) {
+  b.blockedLink = { at, by: other.id };
+  if (other.blockedLink?.by !== b.id || at - other.blockedLink.at > step || at < other.makeRoom?.until)
+    return;
+  for (let i = 0; i < 8; i++) {
+    const yaw = (b.facing?.yaw ?? 0) + Math.PI + (i * Math.PI) / 4;
+    const goal = nearestLane(map, {
+      ...b.pos,
+      x: b.pos.x + 0.024 * Math.cos(yaw),
+      y: b.pos.y + 0.024 * Math.sin(yaw),
+    });
+    const gap = distance(b.pos, goal);
+    if (gap < 8 || gap > 16 || !sameGround(map, b.pos, goal) || !clearLine(map, b.pos, goal)) continue;
+    const path = route(map, b.pos, goal);
+    if (path.length > 18 || path.nodes.some((p) => p.level !== b.pos.level)) continue;
+    b.makeRoom = { goal, until: at + 2 };
+    b.blockedLink = null;
+    return;
+  }
+}
+
 export function advance(map, b, at, fire, enemies, clouds = []) {
   if (!b.path || b.offset >= b.path.length) return;
-  const pace =
+  const requested =
     (b.pro ? Math.min(b.pace * (at < b.swingUntil ? 1.18 : at < b.slowUntil ? 0.72 : 1), b.speed) : b.pace) *
     (at < b.taggedUntil ? 0.45 : 1);
+  const pace = b.motor ? stride(b, at, requested, step) : requested;
   if (b.leg && b.leg.pace !== pace) hold(b);
   const next = Math.min(
     b.path.length,
@@ -176,24 +203,24 @@ export function advance(map, b, at, fire, enemies, clouds = []) {
   );
   const pos = walk(b.path, next);
   // Do not let opponents pass through one another inside a smoke.
-  if (
-    enemies.some(
-      (o) =>
-        o.p.alive &&
-        o.pos.level === pos.level &&
-        distance(pos, o.pos) < 15 &&
-        distance(pos, o.pos) < distance(b.pos, o.pos) &&
-        clearLine(map, pos, o.pos) &&
-        // At a blind corner the next step can be the first visible one.
-        // Stopping on the hidden side would deadlock both actors indefinitely.
-        !(
-          b.style &&
-          distance(pos, o.pos) >= 5 &&
-          !clearLine(map, b.pos, o.pos) &&
-          canSee(map, pos, o.pos, clouds)
-        ),
-    )
-  ) {
+  const blocker = enemies.find(
+    (o) =>
+      o.p.alive &&
+      o.pos.level === pos.level &&
+      distance(pos, o.pos) < 15 &&
+      distance(pos, o.pos) < distance(b.pos, o.pos) &&
+      clearLine(map, pos, o.pos) &&
+      // At a blind corner the next step can be the first visible one.
+      // Stopping on the hidden side would deadlock both actors indefinitely.
+      !(
+        b.style &&
+        distance(pos, o.pos) >= 5 &&
+        !clearLine(map, b.pos, o.pos) &&
+        canSee(map, pos, o.pos, clouds)
+      ),
+  );
+  if (blocker) {
+    if (b.motor && b.pos.level !== pos.level) yieldLanding(map, b, blocker, at);
     hold(b);
     return;
   }

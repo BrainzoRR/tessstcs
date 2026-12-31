@@ -78,6 +78,7 @@ const labels = {
   jump: ["Прыжок", "Jump"],
   step: ["Шаги", "Steps"],
   land: ["Приземление", "Landing"],
+  pickup:["Подбор оружия","Pickup"],
   reload: ["Перезарядка", "Reload"],
   above: ["сверху", "above"],
   below: ["снизу", "below"],

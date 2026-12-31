@@ -1,3 +1,5 @@
+import { resolveRay, checkBlindRay } from "./marksmanship.js";
+import { loadGun } from "./gunplay.js";
 import { buildMovement, canSee, positionAt, step } from "./movement.js";
 import { distance, graphFor, mapLayout, walk } from "./navigation.js";
 import { activeSmoke } from "./lineups.js";
@@ -60,6 +62,11 @@ export function auditRound(round, movement = buildMovement(round)) {
     }
   }
   for (const a of round.actions ?? []) {
+    if (a.kind === "prefire" && a.ray && a.damage) {
+      const victim = byId.get(a.target);
+      if (!victim || checkBlindRay(map, a.from, a.to, positionAt(victim, a.at), a.ray) !== a.part)
+        log("prefireRay", a.id, a.at);
+    }
     if (a.kind !== "shot") continue;
     const from = byId.get(a.id),
       to = byId.get(a.target);
@@ -71,6 +78,19 @@ export function auditRound(round, movement = buildMovement(round)) {
       !canSee(map, positionAt(from, tick), positionAt(to, tick), smoke(tick))
     )
       log("shot", a.id, tick);
+    else if (a.ray) {
+      // Reconstruct from the displayed positions, independent of the original bot objects.
+      const gun = loadGun(a.weapon);
+      const { x, z } = a.ray;
+      const part = resolveRay(map, positionAt(from, tick), positionAt(to, tick), x, z, gun);
+      if (
+        !Number.isFinite(x + z) ||
+        part !== a.part ||
+        !!gun.throughCover !== !!a.throughCover ||
+        Boolean(a.damage) !== Boolean(part)
+      )
+        log("bulletRay", a.id, tick);
+    }
   }
   for (const t of tracks) {
     let previous = t.start,

@@ -1920,6 +1920,7 @@ function simulateRoundInternal(teamAStateInput, teamBStateInput, mapName, econom
   counterPlan(teamStates[ctKey],mapName,defense);
   const awareness = !classic && roundContext.version !== "6.0.0";
   const pro=awareness && !["7.0.0","8.0.0"].includes(roundContext.version);
+  const modern=pro && roundContext.version!=="9.0.0" ? {round:roundContext.roundNumber??1,pressure,mapIndex:roundContext.mapIndex??0}:null;
   if (awareness) {
     for (const k of [ctKey,tKey]) adapt(teamStates[k],plans[k],roundContext.timeoutCalled===k);
   }
@@ -2012,7 +2013,7 @@ function simulateRoundInternal(teamAStateInput, teamBStateInput, mapName, econom
     return timeline.at(-1);
   };
   const battle=playBattle({
-    map:mapName,starts,teams:teamStates,lanes,attack,defense,awareness,advanced:awareness && roundContext.version!=="7.0.0",catalog:WEAPON_CATALOG,refresh:updateInventoryMeta,target:plantSite,probe,fake:strategy.id==="fake"?strategy.site:null,timing,emit,consume:consumeUtility,
+    map:mapName,starts,modern,teams:teamStates,lanes,attack,defense,awareness,advanced:awareness && roundContext.version!=="7.0.0",catalog:WEAPON_CATALOG,refresh:updateInventoryMeta,target:plantSite,probe,fake:strategy.id==="fake"?strategy.site:null,timing,emit,consume:consumeUtility,
     damage(event,actor,other,at,amount,lastDeath) {
       const player=other.p,thrower=actor.p;
       const damage=Math.min(player.hp,amount);

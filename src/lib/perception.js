@@ -6,13 +6,17 @@ import { canSee } from "./movement.js";
 
 // Positions are on a 500px overview. Convert distance to approximate seconds
 // of running so that the same cue has a similar range on different maps.
-const radius = { step: 2.7, reload: 1.65, land: 3.35, plant: 3.5 };
-const priority = { step: 1, land: 2, reload: 3, plant: 4 };
+const radius = { pickup: 1.55, step: 2.7, reload: 1.65, land: 3.35, plant: 3.5 };
+const priority = { pickup: 2, step: 1, land: 2, reload: 3, plant: 4 };
 
 export function movementNoise(map, bot, before, at) {
   const fall = elevation(map, before) - elevation(map, bot.pos);
   if (fall > 60 && before.level === bot.pos.level && map !== "Nuke") return "land";
-  if (at < bot.nextStepSound || bot.pace < bot.speed * 0.6 || distance(before, bot.pos) < bot.speed * 0.12)
+  if (
+    at < bot.nextStepSound ||
+    (bot.motor ? Math.hypot(bot.motor.vx, bot.motor.vy) : bot.pace) < bot.speed * 0.6 ||
+    distance(before, bot.pos) < bot.speed * 0.12
+  )
     return;
   bot.nextStepSound = at + 0.5;
   return "step";
@@ -37,7 +41,8 @@ export function hear(map, source, cue, squad, at, actions) {
     const old = listener.memory.get(key);
     if (old && at - old.at < 1.25 && priority[old.cue] >= priority[cue]) continue;
     const band = !separated ? "level" : dz > 0 ? "above" : "below";
-    const cell = separated ? 48 : 32;
+    const misread = listener.motor && random() < listener.style.error * (separated ? 1 : 0.45);
+    const cell = misread ? 68 : separated ? 48 : 32;
     const center = (n) => Math.min(498, (Math.floor((n * 500) / cell) + 0.5) * cell);
     const pos = point([center(source.pos.x), center(source.pos.y)], source.pos.level);
     inform(

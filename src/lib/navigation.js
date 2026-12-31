@@ -167,10 +167,46 @@ const parents = new Int32Array(count * 2),
   costs = new Float64Array(count * 2),
   tags = new Uint32Array(count * 2);
 let search = 0;
-// The grid dimensions cap the rank table. Dynamic arrays allow repeated
-// improvements to a node without imposing a maximum frontier length.
+// A stable min-heap avoids shifting the entire frontier at each insertion.
+// A decrease is another insertion. Preserve all insertions and ties for saved matches.
 const frontier = [],
-  priorities = [];
+  priorities = [],
+  tickets = [];
+function earlier(left, right) {
+  return (
+    priorities[left] < priorities[right] ||
+    (priorities[left] === priorities[right] && tickets[left] < tickets[right])
+  );
+}
+function copyEntry(to, from) {
+  priorities[to] = priorities[from];
+  tickets[to] = tickets[from];
+  frontier[to] = frontier[from];
+}
+function enqueue(index, cell, rank, ticket) {
+  while (index > 0) {
+    const parent = (index - 1) >> 1;
+    if (priorities[parent] <= rank) break;
+    copyEntry(index, parent);
+    index = parent;
+  }
+  frontier[index] = cell;
+  priorities[index] = rank;
+  tickets[index] = ticket;
+}
+function popEntry(last) {
+  const cell = frontier[0];
+  let at = 0;
+  while (2 * at + 1 < last) {
+    let child = 2 * at + 1;
+    if (child + 1 < last && earlier(child + 1, child)) child++;
+    if (earlier(last, child)) break;
+    copyEntry(at, child);
+    at = child;
+  }
+  copyEntry(at, last);
+  return cell;
+}
 const heuristic = Float64Array.from({ length: count }, (_, i) => Math.hypot(i % size, Math.floor(i / size)));
 const center = (i, bridge) => ({
   x: ((i % size) + 0.5) / size,
@@ -452,12 +488,12 @@ export function route(map, start, end) {
     tags[from] = search;
     costs[from] = 0;
     let length = 1;
-    frontier[0] = from;
-    priorities[0] = 0;
+    let ticket = 0;
+    enqueue(0, from, 0, ticket);
     const tx = to % size,
       ty = Math.floor((to % count) / size);
     while (length) {
-      const at = frontier[--length];
+      const at = popEntry(--length);
       if (at === to) break;
       if (!degree[at]) computeNeighbors(at);
       const end = at * 9 + degree[at];
@@ -471,22 +507,7 @@ export function route(map, start, end) {
         const dx = Math.abs((next % size) - tx),
           dy = Math.abs(Math.floor((next % count) / size) - ty);
         const rank = value + heuristic[dy * size + dx];
-        // Sorted frontier with a stable tie break. Equal ranks are popped
-        // in insertion order, matching the original route generator.
-        let lo = 0,
-          hi = length;
-        while (lo < hi) {
-          const mid = (lo + hi) >> 1;
-          if (priorities[mid] > rank) lo = mid + 1;
-          else hi = mid;
-        }
-        for (let i = length; i > lo; i--) {
-          frontier[i] = frontier[i - 1];
-          priorities[i] = priorities[i - 1];
-        }
-        frontier[lo] = next;
-        priorities[lo] = rank;
-        length++;
+        enqueue(length++, next, rank, ++ticket);
       }
     }
     if (tags[to] !== search) throw new Error("Disconnected radar route on " + map);
