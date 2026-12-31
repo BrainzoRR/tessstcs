@@ -145,7 +145,14 @@ export function coordinate(map, squad, carrier, at, death, actions, deadline) {
     )
       continue;
     if (alone) {
-      if (at < b.isolate?.until || b.pos.under || b.style.nerve < 0.58 || b.isolated || deadline - at < 12)
+      if (
+        b.motor ||
+        at < b.isolate?.until ||
+        b.pos.under ||
+        b.style.nerve < 0.58 ||
+        b.isolated ||
+        deadline - at < 12
+      )
         continue;
       const threats = [...b.memory.values()].filter((f) => f.kind === "visual" && at - f.at < 4);
       if (threats.length < 2) continue;

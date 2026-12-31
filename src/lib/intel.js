@@ -1,3 +1,4 @@
+import { random } from "./simulationRandom.js";
 import { distance, location, mapLayout, nearestLane, point, route, clearLine } from "./navigation.js";
 import { sighting } from "./calling.js";
 import { elevation } from "./terrain.js";
@@ -27,7 +28,8 @@ export function inform(observer, squad, report, at) {
     const extra = observer.pro
       ? (leader ? 0 : 0.38) + (observer.engaged ? 0.18 : 0) + Math.min(0.48, mate.radio.length * 0.075)
       : 0;
-    const due = at + extra + delay * (1 - (observer.bonds?.[mate.id] ?? 0) * 0.25);
+    const late = mate.motor && random() < mate.style.error ? 0.65 : 0;
+    const due = at + late + extra + delay * (1 - (observer.bonds?.[mate.id] ?? 0) * 0.25);
     // Faster callers may overtake older radio messages.
     const index = mate.radio.findIndex((message) => message.due > due);
     mate.radio.splice(index < 0 ? mate.radio.length : index, 0, { fact: shared, due });

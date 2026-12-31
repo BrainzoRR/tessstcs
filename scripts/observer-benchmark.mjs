@@ -1,3 +1,4 @@
+import { elevation } from "../src/lib/terrain.js";
 import { auditRound } from "../src/lib/audit.js";
 import { activeSmoke, library } from "../src/lib/lineups.js";
 import { MAP_POOL, RESERVE_MAPS, ROLES, createMatchFromSetup, simulateRound } from "../src/lib/simulation.js";
@@ -109,6 +110,8 @@ const contacts = {
   nearbySamples: 0,
   noExchange: 0,
   overlapping: 0,
+  hullIntersections: 0,
+  closestUnits: null,
   kills: 0,
   obscured: 0,
   smokes: 0,
@@ -152,6 +155,7 @@ for (let i = 0; i < rounds; i++) {
   if (args.includes("--audit")) {
     for (const issue of auditRound(s, movement)) {
       if (issue.warning) {
+        if (args.includes("--detail")) console.error("warning", i, s.mapName, issue);
         combat.warnings = (combat.warnings ?? 0) + 1;
       } else {
         if (invalid < 10) console.error(s.mapName, i, issue);
@@ -241,7 +245,17 @@ for (let i = 0; i < rounds; i++) {
       for (const [ct, b] of defending) {
         if (distance(a, b) > 36 || !canSee(s.mapName, a, b, clouds(at))) continue;
         contacts.nearbySamples++;
-        if (distance(a, b) < 8) contacts.overlapping++;
+        // Preserve the old eight-pixel proximity counter. A player hull is
+        // approximately 32 world units across, independent of radar scale.
+        const units = 250 / speed;
+        const closest = Math.round(distance(a,b) * units);
+        contacts.closestUnits = Math.min(contacts.closestUnits ?? Infinity, closest);
+        if (distance(a, b) < 8) {
+          contacts.overlapping++;
+          if (args.includes("--detail")) console.error("close", i, s.mapName, at, t.id, ct.id, closest);
+        }
+        if (500 * Math.max(Math.abs(a.x-b.x),Math.abs(a.y-b.y)) * units < 32 &&
+            Math.abs(elevation(s.mapName,a)-elevation(s.mapName,b)) < 72) contacts.hullIntersections++;
         if (!s.bursts.some((f) => f.from <= at && f.until >= at && (f.t === t.id || f.ct === ct.id)))
           contacts.noExchange++;
       }

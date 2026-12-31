@@ -1,3 +1,6 @@
+import { equip, trackVelocity, momentum } from "./locomotion.js";
+import { blindRay, checkBlindRay, acquireSight, followThrough } from "./marksmanship.js";
+import { prepareIntent, planContest, pairEntry, syncEntry, clutchMove } from "./intent.js";
 import { counterFlash, hearDefuse, plantSpot } from "./matchcraft.js";
 import { tendencies, preparePairs, coordinate, territory } from "./dynamics.js";
 import { checkAngles, attention, hear, jiggle, movementNoise } from "./perception.js";
@@ -94,17 +97,21 @@ export function playBattle({
   awareness,
   advanced,
   starts,
+  modern,
   catalog,
   refresh,
 }) {
   const opening = Math.max(
     9,
-    timing.opening + ({ Dust: starts ? -13 : -6, Overpass: -6, Inferno: 5, Ancient: -4 }[map] ?? 0),
+    timing.opening +
+      ({ Mirage: modern ? 5 : 0, Dust: starts ? -13 : -6, Overpass: -6, Inferno: 5, Ancient: -4 }[map] ?? 0),
   );
   const pro = !!starts;
   const setupEdge = Math.min(0.38, Math.max(0, (timing.ctOpen - 0.48) * 1.75 + (timing.ctWin - 0.46) * 1.2));
   const leadTime = { Overpass: 26, Dust: 20, Inferno: 24, Cache: 19, Nuke: 22, Anubis: 19 }[map] ?? 14;
-  const adjustment = advanced ? ({ Anubis: 6, Mirage: 4, Inferno: -5, Dust: pro ? -4 : 3, Overpass: 0 }[map] ?? 0) : 0;
+  const adjustment = advanced
+    ? ({ Anubis: 6, Mirage: modern ? 9 : 4, Inferno: -5, Dust: pro ? -4 : 3, Overpass: 0 }[map] ?? 0)
+    : 0;
   let executeAt = Math.min(96, Math.max(23, opening + 4, timing.objective - leadTime + adjustment));
   let { bots, site } = formation(map, teams, lanes, target, opening, executeAt, probe, starts, attack.opener);
   const ts = bots.filter((b) => !b.ct),
@@ -207,6 +214,7 @@ export function playBattle({
       const lane = route(map, b.anchor, approach);
       b.anchor = walk(lane, Math.min(lane.length * 0.3, b.lane === "A" ? 56 : 32));
     }
+    if (modern) prepareIntent(map, b, modern, actions);
     const sweep = route(map, b.anchor, approach);
     b.watch = walk(sweep, Math.min(sweep.length, 36));
     if (fake && !b.ct && b.lane === fake) b.release = executeAt + 3 + b.rank * 3;
@@ -270,6 +278,7 @@ export function playBattle({
       throws.sort((a, b) => a[0] - b[0]);
     }
   }
+  if (modern && !fake) pairEntry(map, ts, carrier, target, executeAt, actions);
   let dropped = null;
   const key = (b) => b.team;
   const alive = (b) => b.p.alive;
@@ -310,6 +319,7 @@ export function playBattle({
     const pool = squad.filter(
       (b) =>
         alive(b) &&
+        !b.knife &&
         !(b === reserve && grenade === "molotov" && !plantedAt && ts.filter(alive).length >= 3) &&
         b !== defusing?.bot &&
         !(b === carrier && plantStart && !plantedAt) &&
@@ -531,6 +541,7 @@ export function playBattle({
           b.lift.end = Math.min(at, b.lift.end);
         if (!b.baseFor && !plantedAt && at < executeAt - 3) highPeek(map, b, bots, actions, at);
         if (b.lift || b.pos.lift) b.pos = raisedPoint(b.pos, b.lift, at);
+        if (modern) equip(b, at, actions);
         const beforeService = actions.length;
         serviceGun(b, at, actions);
         if (awareness) {
@@ -574,7 +585,9 @@ export function playBattle({
       const gap = pair.distance;
       const range =
         at < opening - 2
-          ? 44
+          ? modern
+            ? 63
+            : 44
           : t.p.roundLoadout.weaponType === "awp" || ct.p.roundLoadout.weaponType === "awp"
             ? 158
             : 105;
@@ -614,6 +627,10 @@ export function playBattle({
         observe(map, ct, t, cts, at, seenCT, !plantedAt && !dropped && carrier === t);
         observe(map, t, ct, ts, at, seenT, false);
       }
+      if (modern) {
+        equip(t, at, actions, true);
+        equip(ct, at, actions, true);
+      }
       t.engaged = ct.engaged = true;
       visible.push({ pair, gap });
     }
@@ -645,6 +662,7 @@ export function playBattle({
         b.gun.rounds < 4 ||
         b.gun.id === "AWP" ||
         b.gun.next > at ||
+        b.knife ||
         b.probeAfter > at
       )
         continue;
@@ -676,6 +694,7 @@ export function playBattle({
         actions.push({
           id: b.id,
           kind: "prefire",
+          ...(modern && { ray: blindRay(b) }),
           at,
           from: b.pos,
           to: f.pos,
@@ -695,11 +714,12 @@ export function playBattle({
             near(o.pos, f.pos, 1.7) &&
             !canSee(map, b.pos, o.pos, clouds) &&
             clearLine(map, b.pos, o.pos, 64, 44) &&
-            random() < 0.24
+            (modern ? checkBlindRay(map, b.pos, f.pos, o.pos, shot.ray) : random() < 0.24)
           ) {
+            if (modern) shot.part = checkBlindRay(map, b.pos, f.pos, o.pos, shot.ray);
             shot.damage = Math.min(
               o.p.hp,
-              damageAt(b.gun, "chest", o.p.roundLoadout, distance(b.pos, o.pos)),
+              damageAt(b.gun, shot.part ?? "chest", o.p.roundLoadout, distance(b.pos, o.pos)),
             );
             shot.target = o.id;
             injure({ ...shot, actorId: b.id, origin: b.pos, ct: b.ct }, o, at, shot.damage);
@@ -739,7 +759,10 @@ export function playBattle({
           a: t.pos,
           b: ct.pos,
           edge: pair.edge,
-          moving: [t, ct].filter((x) => x.leg && x.leg.pace > x.speed * 0.58).map((x) => x.id),
+          ...(modern && { sight: [acquireSight(t, ct, at), acquireSight(ct, t, at)] }),
+          moving: [t, ct]
+            .filter((x) => (modern ? momentum(x, at) > 0.4 : x.leg && x.leg.pace > x.speed * 0.58))
+            .map((x) => x.id),
           retry: !!pair.last,
           ...(passive && { passive: passive.id }),
         };
@@ -767,7 +790,11 @@ export function playBattle({
               id: actor.id,
               end: at + (pro ? stopDelay(actor) : Math.min(delay, stopDelay(actor))),
             });
-          actor.gun.next = Math.max(actor.gun.next, at + delay, actor.ready);
+          const stop =
+            modern && pair.burst.moving.includes(actor.id) && actor.traits.discipline > 0.6
+              ? at + stopDelay(actor)
+              : 0;
+          actor.gun.next = Math.max(actor.gun.next, at + delay, actor.ready, stop);
         }
         bursts.push(pair.burst);
       }
@@ -843,11 +870,14 @@ export function playBattle({
               canSee(map, other.pos, o.pos, clouds),
           );
           if (!second) return;
+          const part = modern ? followThrough(map, shooter.pos, other.pos, second.pos, shot.ray) : shot.part;
+          if (!part) return;
           const extra = {
             ...shot,
+            part,
             collateral: true,
             target: second.id,
-            damage: Math.min(second.p.hp, shot.part === "head" ? 125 : 79),
+            damage: Math.min(second.p.hp, part === "head" ? 125 : 79),
           };
           shot.damage += extra.damage;
           const [a, b] = shooter.ct ? [second, shooter] : [shooter, second];
@@ -897,7 +927,13 @@ export function playBattle({
             [t, ct],
             [ct, t],
           ]) {
-            if (b === passive || b === defusing?.bot || (b === carrier && plantStart)) continue;
+            if (
+              (b.sacrifice && b.partner.p.alive && at < b.release + 2) ||
+              b === passive ||
+              b === defusing?.bot ||
+              (b === carrier && plantStart)
+            )
+              continue;
             const hurt =
               (rival.gun.id === "AWP" && b.p.gameSense >= 72) ||
               b.p.hp < 57 ||
@@ -920,9 +956,10 @@ export function playBattle({
       guns.drop(dead, at);
       survivor.transferUntil = at + 0.6;
       if (
-        (survivor.gun.id === "AWP" ||
+        ((modern && (survivor.ct ? cts : ts).filter(alive).length === 1) ||
+          survivor.gun.id === "AWP" ||
           (survivor.p.gameSense >= 78 && random() < (advanced ? 0.55 - survivor.style.risk * 0.45 : 0.3))) &&
-        survivor !== carrier &&
+        (survivor !== carrier || (modern && plantedAt)) &&
         !visible.some((v) => v.pair !== pair && (v.pair.t === survivor || v.pair.ct === survivor))
       )
         fallBack(map, survivor, dead, at, "relocate", actions);
@@ -1005,6 +1042,10 @@ export function playBattle({
       }
       if (plantStart != null && at - plantStart >= 3) {
         plantedAt = at;
+        if (modern) {
+          carrier.urgent = false;
+          carrier.bluff = null;
+        }
         throws.push(
           [at + 3, true, "flash", site, target],
           [at + 7, true, "he", site, target],
@@ -1046,7 +1087,7 @@ export function playBattle({
       if (
         (at === plantedAt + 2 &&
           !defusing &&
-          gap >= 2 &&
+          (gap >= 2 || (modern && gap === 1 && aliveDef.length === 1 && random() < aliveDef[0].style.save)) &&
           random() <
             (aliveDef.some((b) => b.p.roundLoadout.weaponType === "awp")
               ? 0.78
@@ -1141,9 +1182,46 @@ export function playBattle({
       for (const squad of [cts, ts])
         coordinate(map, squad, carrier, at, lastDeath, actions, plantedAt ? plantedAt + 40 : 115);
     }
+    if (
+      modern &&
+      !save &&
+      !saveT &&
+      !defusing &&
+      !dropped &&
+      (!plantStart || plantedAt) &&
+      Number.isInteger(at)
+    ) {
+      if (!plantedAt) {
+        planContest(map, ts, carrier, at, executeAt, actions, zones);
+        planContest(map, cts, carrier, at, opening, actions, zones);
+        for (const b of ts)
+          if (b.needFlash) {
+            throws.push([at + step, false, "flash", b.sniper.pos, b.lane]);
+            throws.sort((a, b) => a[0] - b[0]);
+            b.needFlash = false;
+            b.screenedAWP = true;
+          }
+      }
+      for (const squad of [ts, cts]) {
+        const live = squad.filter(alive);
+        if (live.length !== 1) continue;
+        const b = live[0];
+        if (b.ct && !plantedAt) continue;
+        clutchMove(
+          map,
+          b,
+          site,
+          at,
+          plantedAt ? plantedAt + 40 - at : 115 - at,
+          plantedAt ? (b.ct ? (b.p.roundLoadout.defuseKit ? 5 : 10) : 0) : 3,
+          actions,
+        );
+      }
+    }
     for (const b of bots) {
       if (!alive(b)) continue;
-      if (advanced && !b.engaged && (at < b.coverUntil || at < b.baitUntil)) {
+      if (modern && b.lead && !plantedAt && !dropped && !saveT) syncEntry(map, b, at, actions);
+      if (advanced && !b.engaged && !b.urgent && (at < b.coverUntil || at < b.baitUntil)) {
         hold(b);
         face(b, at < b.coverUntil ? b.coverAim : (attention(b, at)?.pos ?? b.watch), at);
         continue;
@@ -1164,7 +1242,9 @@ export function playBattle({
       }
       const advantage = (b.ct ? defenders : attackers).length - (b.ct ? attackers : defenders).length;
       const canSeek = ((!plantedAt && at < executeAt - 4) || (plantedAt && (!b.ct || save))) && b !== carrier;
-      guns.seek(b, at, canSeek && advantage >= 0);
+      const beforeGun = b.gun;
+      if (!b.urgent) guns.seek(b, at, canSeek && advantage >= 0);
+      if (modern && b.gun !== beforeGun) hear(map, b, "pickup", b.ct ? ts : cts, at, actions);
       if (!awareness) sweepCorner(map, b, at, actions);
       else if (!plantedAt && !dropped && b !== carrier && !b.waitPush) jiggle(map, b, at, clouds, actions);
       // A quiet player with a numerical lead holds the angle instead of
@@ -1219,9 +1299,59 @@ export function playBattle({
               : null;
       if (at < b.evade?.until) {
         maneuver(map, b, at, b.evade.kind, b.evade.goal, 0.92, false);
-      } else if (move && !dropped && !save && !saveT && !(at < b.blindUntil)) {
+      } else if (at < b.makeRoom?.until) {
+        maneuver(map, b, at, "clearLanding", b.makeRoom.goal, 0.86, false);
+      } else if (move && !b.urgent && !dropped && !save && !saveT && !(at < b.blindUntil)) {
         maneuver(map, b, at, move, b[move].goal, 0.94, false);
-      } else if (at < b.shoulder?.end && at < b.peek && at < b.release && !plantedAt && !dropped) {
+      } else if (!b.urgent && at < b.bluff?.until && !save && !saveT && !dropped && !defusing) {
+        const away = at < b.bluff.turn;
+        maneuver(
+          map,
+          b,
+          at,
+          away ? "feint" : "sneak",
+          away ? b.bluff.goal : b.bluff.from,
+          away ? 0.93 : 0.46,
+          false,
+        );
+      } else if (
+        !b.urgent &&
+        at < b.challenge?.until &&
+        at < Math.min(b.release, b.peek) &&
+        !plantedAt &&
+        !dropped &&
+        !b.rotation &&
+        !saveT
+      ) {
+        maneuver(
+          map,
+          b,
+          at,
+          b.challenge.kind,
+          b.challenge.goal,
+          b.challenge.kind === "takeSpace" ? 0.75 : 0.9,
+          false,
+        );
+      } else if (
+        b.splitPoint &&
+        !redirected &&
+        at >= b.release &&
+        at < b.release + 1 &&
+        !plantedAt &&
+        !dropped &&
+        !b.urgent &&
+        !saveT &&
+        b !== carrier
+      ) {
+        maneuver(map, b, at, "split", b.splitPoint, 0.91, false);
+      } else if (
+        !b.urgent &&
+        at < b.shoulder?.end &&
+        at < b.peek &&
+        at < b.release &&
+        !plantedAt &&
+        !dropped
+      ) {
         const away = at < b.shoulder.turn;
         maneuver(map, b, at, away ? "jiggle" : "tuck", away ? b.shoulder.pos : b.shoulder.from, 0.92, false);
       } else if (hunting && !defusing) {
@@ -1229,7 +1359,7 @@ export function playBattle({
           .filter((f) => f.kind === "visual")
           .sort((x, y) => y.at - x.at)[0];
         maneuver(map, b, at, "hunt", track?.pos ?? point(mapLayout(map).CT), 0.81, true);
-      } else if (canSeek && b.loot && !b.loot.taken && at < b.lootUntil) {
+      } else if (canSeek && !b.urgent && b.loot && !b.loot.taken && at < b.lootUntil) {
         maneuver(map, b, at, "pickup-" + b.loot.from, b.loot.pos, 0.88, false);
       } else if (
         (save && b.ct) ||
@@ -1261,7 +1391,7 @@ export function playBattle({
             face(b, site, at);
             continue;
           }
-          maneuver(map, b, at, "post", b.hold, 0.69, true);
+          maneuver(map, b, at, "post", !redirected && b.post ? b.post : b.hold, 0.69, true);
         }
       } else if (b.ct) {
         // No access to the attack's target, release timer or C4 location here.
@@ -1287,7 +1417,7 @@ export function playBattle({
         if (rotate) {
           const stage = "rotate-" + rotate;
           if (b.stage !== stage) b.rotationGoal = rotationPoint(map, b, rotate);
-          maneuver(map, b, at, stage, b.rotationGoal, 0.88, true);
+          maneuver(map, b, at, stage, b.rotationGoal, b.rotateSpeed ?? 0.88, true);
         } else if (at >= b.peek && at < opening + 3 && !lastDeath && advantage < 2) {
           maneuver(map, b, at, "peek", b.probe, 0.74, false);
         } else
@@ -1327,6 +1457,7 @@ export function playBattle({
       }
       const before = b.pos;
       advance(map, b, at, fire, b.ct ? ts : cts, clouds);
+      if (modern) trackVelocity(b, before, at, step);
       if (awareness && before !== b.pos) b.pendingCue = movementNoise(map, b, before, at);
       let known;
       if (awareness) known = attention(b, at);

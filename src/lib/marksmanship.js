@@ -1,0 +1,125 @@
+import { random } from "./simulationRandom.js";
+import { clearLine, distance, mapLayout } from "./navigation.js";
+import { elevation } from "./terrain.js";
+
+// Project the view ray onto the vertical plane through the target. Widths
+// are half-widths in game units. Heights are relative to the moving feet.
+export function bodyPart(x, z, duck = 0) {
+  const h = z - duck;
+  x = Math.abs(x);
+  if (h >= 58 && h <= 72 && (x / 5.1) ** 2 + ((h - 65) / 7.6) ** 2 <= 1) return "head";
+  if (h >= 29 && h < 58) {
+    if (x <= 8.4) return "chest";
+    if (x <= 12.6 && h > 33) return "arms";
+  }
+  if (z >= 2 && h < 29 && x <= 8.5 && x >= 0.6) return "legs";
+  return null;
+}
+export function resolveRay(map, from, to, lateral, z, g, allowCover = true) {
+  const gap = distance(from, to);
+  if (gap < 0.01 || from.level !== to.level) return null;
+  const part = bodyPart(lateral, z, Math.min(0, to.lift ?? 0));
+  if (!part) return null;
+  const delta = (lateral * mapLayout(map).speed) / 250 / gap;
+  const point = { ...to, x: to.x - (to.y - from.y) * delta, y: to.y + (to.x - from.x) * delta };
+  const height = z - Math.min(0, to.lift ?? 0) + elevation(map, to) - elevation(map, point);
+  if (clearLine(map, from, point, 64, height)) return part;
+  if (!allowCover || g.pen < 0.7 || (g.capacity <= 20 && g.id !== "AWP") || !clearLine(map, from, to))
+    return null;
+  const ray = { length: gap, max: g.id === "AWP" ? 8 : 4 * g.pen, used: 0, layered: true, thickness: 0 };
+  if (!clearLine(map, from, point, 64, height, ray) || !ray.used) return null;
+  g.throughCover = true;
+  g.barrier = {
+    material: ray.material,
+    thickness: +ray.thickness.toFixed(2),
+    retained: Math.max(0.14, 0.79 - (0.65 * ray.used) / ray.max),
+  };
+  return part;
+}
+// Cadence alone cannot distinguish the M4, AUG and FAMAS from SMGs.
+// Use the weapon actually drawn, including pistols and recovered guns.
+const submachineGuns = new Set(["MAC10", "MP9", "UMP45", "MP5", "BIZON"]);
+export const isSmg = (gun) => submachineGuns.has(gun.id);
+
+const noise = () => (random() + random() + random() - 1.5) * 2;
+// JSON has no signed zero. Preserve exact state across a save and resume.
+const canonical = (n) => (n === 0 ? 0 : n);
+const bound = (n, min, max) => Math.min(max, Math.max(min, n));
+
+// Sample dispersion, not the outcome. Aiming high creates more headshots
+// but also misses over the head and fails to hit tucked shoulders.
+export function fireRay(map, bot, target, burst, gap, skill, when, moving, pattern) {
+  const g = bot.gun,
+    s = bot.style;
+  g.throughCover = false;
+  const sniper = g.id === "AWP",
+    smg = isSmg(g);
+  const contact = burst.sight[bot.ct ? 1 : 0];
+  const age = Math.max(0, when - burst.from);
+  const depth = (gap * 250) / mapLayout(map).speed;
+  const lag = Math.max(0, 1 - age / 0.42);
+  const drift = contact.cross * lag * (1.15 - s.precision);
+  const residual = contact.error * lag * (1.18 - s.precision);
+  const skillScale = bound(1.52 - s.precision * 0.67 - skill * 0.21, 0.48, 1.56);
+  const spread =
+    (sniper ? 2.3 + depth * 0.003 : 3.3 + depth * (smg ? 0.014 : g.capacity < 21 ? 0.011 : 0.0087)) *
+    skillScale *
+    (moving ? (sniper ? 6.2 : smg ? 1.32 : 1.88) : 1) *
+    (when < bot.blindUntil ? 11 : 1) *
+    (when < bot.panic ? 1.33 : 1) *
+    (bot.pos.lift < 0 ? 0.85 : 1) *
+    (pattern.transfer ? 1.32 : 1);
+  const duck = Math.min(0, target.pos.lift ?? 0);
+  const kick = depth * 0.012;
+  const x = noise() * spread + drift + residual + pattern.recoil[0] * kick;
+  const z = (contact.high ? 64 : 46) + duck + noise() * spread * 1.03 + pattern.recoil[1] * kick;
+  g.ray = { x: canonical(+x.toFixed(2)), z: canonical(+z.toFixed(2)) };
+  return resolveRay(map, bot.pos, target.pos, g.ray.x, g.ray.z, g);
+}
+
+export function acquireSight(bot, target, at) {
+  const yaw = Math.atan2(target.pos.y - bot.pos.y, target.pos.x - bot.pos.x);
+  const miss = Math.atan2(Math.sin((bot.facing?.yaw ?? yaw) - yaw), Math.cos((bot.facing?.yaw ?? yaw) - yaw));
+  const m = target.motor;
+  // Lateral velocity from the just completed stride, never a future path.
+  const cross = m.at === at ? ((Math.cos(yaw) * m.vy - Math.sin(yaw) * m.vx) * 250) / target.speed : 0;
+  return {
+    high: bot.gun.id !== "AWP" && random() < 0.17 + bot.style.precision * 0.34,
+    cross: canonical(cross * 0.12),
+    error: canonical(bound(miss, -1, 1) * 18),
+  };
+}
+
+// Continue the very same AWP ray behind a victim, including change of floor height.
+export function followThrough(map, from, first, behind, ray) {
+  const d = distance(from, first),
+    range = distance(from, behind);
+  if (!ray || d < 1 || range <= d) return null;
+  const k = range / d,
+    units = 250 / mapLayout(map).speed;
+  const dx = ((first.x - from.x) * 500) / d,
+    dy = ((first.y - from.y) * 500) / d;
+  const x = ray.x * k - ((behind.y - from.y) * dx - (behind.x - from.x) * dy) * 500 * units;
+  const eye = elevation(map, from) + 64;
+  const z =
+    eye +
+    (elevation(map, first) + ray.z - Math.min(0, first.lift ?? 0) - eye) * k -
+    elevation(map, behind) +
+    Math.min(0, behind.lift ?? 0);
+  return resolveRay(map, from, behind, x, z, null, false);
+}
+
+// A speculative shot is sampled once, before looking for anybody in smoke.
+export function blindRay(bot) {
+  const width = 15 * (1.55 - bot.style.precision);
+  return { x: noise() * width, z: 44 + noise() * width };
+}
+export function checkBlindRay(map, from, aim, to, ray) {
+  const d = distance(from, aim);
+  if (d < 1 || aim.level !== to.level) return null;
+  const dx = ((aim.x - from.x) * 500) / d,
+    dy = ((aim.y - from.y) * 500) / d;
+  const lateral = (((to.y - aim.y) * dx - (to.x - aim.x) * dy) * 500 * 250) / mapLayout(map).speed;
+  const z = ray.z + elevation(map, aim) - elevation(map, to) + Math.min(0, to.lift ?? 0);
+  return resolveRay(map, from, to, ray.x - lateral, z, null, false);
+}

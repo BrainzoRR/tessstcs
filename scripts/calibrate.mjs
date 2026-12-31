@@ -45,7 +45,11 @@ for (const map of [...MAP_POOL, ...RESERVE_MAPS]) {
     hist = Array(25).fill(0),
     actions = {};
   let trades = 0,
-    kills = 0;
+    kills = 0,
+    hits = 0,
+    bullets = 0,
+    head = 0,
+    wall = 0;
   for (let i = 0; row.n < size; i++) {
     const setup = createMatchFromSetup(team("AAA"), team("BBB"), {
       singleMap: map,
@@ -59,6 +63,7 @@ for (const map of [...MAP_POOL, ...RESERVE_MAPS]) {
       const r = m.maps[0].rounds.at(-1);
       if (r.mapName !== map) throw Error(r.mapName + " instead of " + map);
       measure(row, r);
+      if (row.n % 100 === 0) console.error(map, row.n, new Date().toISOString());
       const recent = new Map();
       for (const e of r.timeline)
         if (e.kind === "kill") {
@@ -69,6 +74,12 @@ for (const map of [...MAP_POOL, ...RESERVE_MAPS]) {
           recent.set(e.killerId, e.elapsed);
         }
       for (const a of r.actions) {
+        if (a.kind === "shot") {
+          bullets++;
+          if (a.part) hits++;
+          if (a.part === "head") head++;
+          if (a.throughCover) wall++;
+        }
         const key = a.top ? "mount" : (a.mode ?? a.kind);
         actions[key] = (actions[key] ?? 0) + 1;
       }
@@ -81,6 +92,10 @@ for (const map of [...MAP_POOL, ...RESERVE_MAPS]) {
   const tv = pro ? hist.reduce((v, n, i) => v + Math.abs(n / kills - pro.hist[i] / pro.kills), 0) * 50 : null;
   results[map] = {
     rounds: row.n,
+    bullets,
+    hits,
+    head,
+    wall,
     sim,
     benchmark: reference[map].slice(0, 4),
     kills,

@@ -1,3 +1,4 @@
+import { fireRay, isSmg } from "./marksmanship.js";
 import { random } from "./simulationRandom.js";
 import { traits } from "./playbook.js";
 import { clearLine, distance } from "./navigation.js";
@@ -99,7 +100,9 @@ export function acquisition(bot, edge, at, enemy) {
     0.11,
     0.39 +
       pivot -
-      (bot.pro && bot.leg && turn < 0.55 && bot.gun.id !== "AWP" ? 0.06 * t.movement : 0) +
+      (bot.pro && bot.leg && turn < 0.55 && bot.gun.id !== "AWP"
+        ? (bot.motor ? 0.085 : 0.06) * t.movement
+        : 0) +
       (bot.style
         ? (at < bot.panic ? 0.085 : 0) +
           (at < bot.missedUntil ? 0.075 : 0) -
@@ -134,7 +137,7 @@ export function damageAt(g, part, loadout, gap) {
 export function shotPattern(bot, target, gap, when) {
   const g = bot.gun,
     s = bot.style;
-  const smg = g.interval < 0.1,
+  const smg = bot.motor ? isSmg(g) : g.interval < 0.1,
     sniper = g.id === "AWP";
   const single = sniper || g.id === "DEAGLE" || (gap > 89 && s.precision > 0.7 && !smg);
   const panic = when < bot.panic;
@@ -213,6 +216,7 @@ export function hitPart(map, bot, target, gap, skill, when, moving) {
   return part;
 }
 export function stopDelay(bot) {
+  if (bot.motor) return 0.11 + 0.12 * (1 - bot.traits.movement);
   return bot.breach && bot.stage === "hold"
     ? 0.22 - 0.14 * bot.traits.movement
     : bot.style
@@ -247,7 +251,9 @@ export function volley({ map, t, ct, burst, at, skills, actions, impact }) {
         when < bot.lift.end &&
         (!bot.lift.top || when < bot.lift.up || when > bot.lift.down));
     const pattern = bot.style && shotPattern(bot, target, gap, when);
-    const part = hitPart(map, bot, target, gap, skills[firing.indexOf(bot)], when, moving);
+    const part = bot.motor
+      ? fireRay(map, bot, target, burst, gap, skills[firing.indexOf(bot)], when, moving, pattern)
+      : hitPart(map, bot, target, gap, skills[firing.indexOf(bot)], when, moving);
     if (bot.pro) g.miss = part ? 0 : (g.miss ?? 0) + 1;
     g.rounds--;
     g.chain++;
@@ -268,6 +274,7 @@ export function volley({ map, t, ct, burst, at, skills, actions, impact }) {
     }
     const shot = {
       kind: "shot",
+      ...(bot.motor && { ray: g.ray }),
       ...(pattern && { mode: pattern.mode, recoil: pattern.recoil, transfer: pattern.transfer }),
       id: bot.id,
       target: target.id,
