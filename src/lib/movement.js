@@ -1,3 +1,5 @@
+import { obstacle, openPortal } from "./portals.js";
+import { legacyGeometry, withLegacyGeometry } from "./geometry.js";
 import { stride } from "./locomotion.js";
 import {
   clearLine,
@@ -195,13 +197,25 @@ export function advance(map, b, at, fire, enemies, clouds = []) {
   const requested =
     (b.pro ? Math.min(b.pace * (at < b.swingUntil ? 1.18 : at < b.slowUntil ? 0.72 : 1), b.speed) : b.pace) *
     (at < b.taggedUntil ? 0.45 : 1);
-  const pace = b.motor ? stride(b, at, requested, step) : requested;
+  const pace = b.motor
+    ? stride(b, at, at < b.sprintUntil && !(at < b.taggedUntil) ? b.speed : requested, step)
+    : requested;
   if (b.leg && b.leg.pace !== pace) hold(b);
   const next = Math.min(
     b.path.length,
     b.leg ? b.leg.offset + (at + step - b.leg.from) * pace : b.offset + step * pace,
   );
   const pos = walk(b.path, next);
+  if (b.physical) {
+    const panel = obstacle(map, b.pos, pos, true);
+    if (panel) {
+      openPortal(panel, b.id, at, b.reports, panel[1] === "door" ? "use" : "break");
+      b.pendingCue = "breach";
+      b.gun.next = Math.max(b.gun.next, at + step);
+      hold(b);
+      return;
+    }
+  }
   // Do not let opponents pass through one another inside a smoke.
   const blocker = enemies.find(
     (o) =>
@@ -268,6 +282,7 @@ export function maneuver(map, b, at, stage, destination, pace, roam) {
 }
 
 export function buildMovement(round) {
+  if (round.legacyGeometry && !legacyGeometry) return withLegacyGeometry(() => buildMovement(round));
   if (round.classic && !classic) return withClassicTerrain(() => buildMovement(round));
   const site = round.plantPoint ?? location(round.mapName, "site", round.plantSite, "plant");
   const tracks = [];

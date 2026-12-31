@@ -1,3 +1,5 @@
+import { replayPortals } from "./portals.js";
+import { legacyGeometry, withLegacyGeometry } from "./geometry.js";
 import { resolveRay, checkBlindRay } from "./marksmanship.js";
 import { loadGun } from "./gunplay.js";
 import { buildMovement, canSee, positionAt, step } from "./movement.js";
@@ -7,6 +9,7 @@ import { activeSmoke } from "./lineups.js";
 const cell = (p) =>
   Math.floor(125 * p.y) * 125 + Math.floor(125 * p.x) + (p.under || p.level === "lower" ? 15625 : 0);
 export function auditRound(round, movement = buildMovement(round)) {
+  if (round.legacyGeometry && !legacyGeometry) return withLegacyGeometry(() => auditRound(round, movement));
   if (!round.orders || round.classic) return [];
   const { tracks } = movement,
     map = round.mapName,
@@ -14,6 +17,8 @@ export function auditRound(round, movement = buildMovement(round)) {
     speed = mapLayout(map).speed;
   const byId = new Map(tracks.map((t) => [t.id, t]));
   const issues = [];
+  const panels = round.actions?.filter((a) => a.kind === "portal");
+  const check = (at, run) => (round.legacyGeometry ? run() : replayPortals(map, panels, at, run));
   const log = (kind, id, at, warning = false) => issues.push({ kind, id, at, warning });
   const areas = round.timeline.filter((e) => e.kind === "smoke");
   const smoke = (at) => areas.filter((e) => activeSmoke(e, at));
@@ -44,7 +49,11 @@ export function auditRound(round, movement = buildMovement(round)) {
           g.elapsed <= at &&
           at <= g.until,
       );
-      if (!area || distance(area.pos, victim) > area.radius || !canSee(map, area.pos, victim, []))
+      if (
+        !area ||
+        distance(area.pos, victim) > area.radius ||
+        !check(at, () => canSee(map, area.pos, victim, []))
+      )
         log("blast", a.id, at);
     } else {
       const blind =
@@ -58,7 +67,7 @@ export function auditRound(round, movement = buildMovement(round)) {
             s.to &&
             distance(s.to, victim) <= 1.7,
         );
-      if (!canSee(map, shooter, victim, blind ? [] : smoke(at))) log("ray", a.id, at);
+      if (!check(at, () => canSee(map, shooter, victim, blind ? [] : smoke(at)))) log("ray", a.id, at);
     }
   }
   for (const a of round.actions ?? []) {
@@ -75,14 +84,16 @@ export function auditRound(round, movement = buildMovement(round)) {
       !from ||
       !to ||
       tick > Math.min(from.death, to.death) ||
-      !canSee(map, positionAt(from, tick), positionAt(to, tick), smoke(tick))
+      !check(tick, () => canSee(map, positionAt(from, tick), positionAt(to, tick), smoke(tick)))
     )
       log("shot", a.id, tick);
     else if (a.ray) {
       // Reconstruct from the displayed positions, independent of the original bot objects.
       const gun = loadGun(a.weapon);
       const { x, z } = a.ray;
-      const part = resolveRay(map, positionAt(from, tick), positionAt(to, tick), x, z, gun);
+      const part = check(tick, () =>
+        resolveRay(map, positionAt(from, tick), positionAt(to, tick), x, z, gun),
+      );
       if (
         !Number.isFinite(x + z) ||
         part !== a.part ||

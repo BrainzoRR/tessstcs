@@ -240,6 +240,10 @@ export function volley({ map, t, ct, burst, at, skills, actions, impact }) {
       continue;
     }
     if (when - g.last > (when < bot.transferUntil ? 0.49 : 0.27)) g.chain = 0;
+    else if (bot.physical && g.chain && when - g.last > g.interval + 0.02) {
+      const recovery = (when - g.last - g.interval) * (0.8 + bot.style.control * 0.5);
+      g.chain = Math.round(g.chain * Math.max(0, 1 - recovery / (g.id === "AK47" ? 0.37 : 0.31)));
+    }
     if (g.reset) {
       g.chain = 0;
       g.reset = false;
@@ -275,6 +279,7 @@ export function volley({ map, t, ct, burst, at, skills, actions, impact }) {
     const shot = {
       kind: "shot",
       ...(bot.motor && { ray: g.ray }),
+      ...(bot.physical && { visible: burst.sight[bot.ct ? 1 : 0].visible ?? 5 }),
       ...(pattern && { mode: pattern.mode, recoil: pattern.recoil, transfer: pattern.transfer }),
       id: bot.id,
       target: target.id,

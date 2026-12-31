@@ -1,3 +1,4 @@
+import { calloutAt } from "./contacts.js";
 import { distance, mapLayout, point } from "./navigation.js";
 
 // Only sightings from the team's own players and audible cues enter this
@@ -21,6 +22,19 @@ export function sighting(map, bot, lane, enemy, at) {
       },
     };
   if (at > 27) return;
+  if (bot.physical && !notes.first) {
+    const { name, site } = calloutAt(map, enemy.pos);
+    notes.first = {
+      name,
+      lane: site,
+      time: Math.round(at),
+      pos: {
+        x: Math.round(enemy.pos.x * 50) / 50,
+        y: Math.round(enemy.pos.y * 50) / 50,
+        level: enemy.pos.level,
+      },
+    };
+  }
   const [approach, hold] = mapLayout(map)[lane];
   if (!bot.ct && distance(enemy.pos, point(approach)) > distance(enemy.pos, point(hold))) return;
   (notes.early[lane] ??= new Set()).add(enemy.id);
@@ -44,6 +58,7 @@ export function learn(state, notes, planted, ownSite, won) {
         push: lane ?? null,
         denied: !won && !planted && notes.contacts[ownSite].size >= 1 ? ownSite : null,
       };
+  if (notes.first) sample.first = notes.first;
   if (notes.sniper) sample.sniper = notes.sniper;
   state.patterns = [...(state.patterns ?? []), sample].slice(-5);
   return seen;
@@ -57,6 +72,14 @@ export function adapt(state, plan, timeout) {
   const coach = state.team.coach;
   const strength = (captain.gameSense * 0.65 + coach.tacticalRating * 0.2 + coach.mapKnowledge * 0.15) / 100;
   const threshold = strength >= 0.77 || timeout ? 2 : 3;
+  const last = history.at(-1)?.first;
+  const same =
+    last &&
+    history.filter(
+      (h) =>
+        h.first?.name === last.name && h.first.lane === last.lane && Math.abs(h.first.time - last.time) <= 6,
+    );
+  if (same?.length >= threshold) plan.counter = { ...last, count: same.length };
   const priorities = state.side === "CT" ? ["bait", "rush", "site"] : ["push", "denied"];
   for (const kind of priorities) {
     for (const lane of ["A", "B", "Mid"]) {

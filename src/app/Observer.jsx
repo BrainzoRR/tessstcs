@@ -1,3 +1,5 @@
+import {world,replayPortals,centerOf} from "../lib/portals.js";
+import {physicalCover,withLegacyGeometry} from "../lib/geometry.js";
 import { sightPair } from "../lib/studio.js";
 import { readLabel } from "./DecisionReview";
 import { heightCue } from "../lib/navigation.js";
@@ -185,18 +187,25 @@ export function Observer({ motion, view, frame, level }) {
     // same cell boundaries used for the shot and the player's route.
     const low = new Path2D(),
       tall = new Path2D();
-    const boxes = cover[round.mapName + (level === "lower" ? "Lower" : "")] ?? [];
+    const key=round.mapName + (level === "lower" ? "Lower" : "");
+    const changes=round.actions?.filter(e=>e.kind==="portal");
+    const boxes=round.classic || round.legacyGeometry ? cover[key]??[] : physicalCover(key,cover[key]??[]);
     const edge = (n) => (Math.ceil((n - 2) / 4) * 4) / 500;
     if (!round.classic)
       for (const [l, t, w, h, z] of boxes) {
-        if (z > 176) continue;
+        if (z > 176 && z!==Infinity) continue;
         const a = { x: edge(l), y: edge(t) },
           b = { x: edge(w), y: edge(h) };
         (z < 64 ? low : tall).rect(x(a), y(a), x(b) - x(a), y(b) - y(a));
       }
-    const draw = () => (round.classic ? withClassicTerrain(paint) : paint());
-    const paint = () => {
+    const draw = () => {
       const time = clock ? clock.current : streamTime(plan, Date.now() - started);
+      const frame=()=>paint(time);
+      if(round.classic)return withClassicTerrain(frame);
+      if(round.legacyGeometry)return withLegacyGeometry(frame);
+      return replayPortals(round.mapName,changes,time,frame);
+    };
+    const paint = (time) => {
       ctx.clearRect(0, 0, frame.width, frame.height);
       ctx.save();
       ctx.fillStyle = "#10182055";
@@ -207,6 +216,18 @@ export function Observer({ motion, view, frame, level }) {
       ctx.setLineDash([2, 2]);
       ctx.strokeStyle = "#ffe4a980";
       ctx.stroke(low);
+      ctx.setLineDash([]);
+      for(const panel of world?.closed??[]){
+        const p=centerOf(panel);
+        if(p.level!==level || player)continue;
+        const [,,axis,,lo,hi]=panel;
+        const color=panel[1]==="glass"?"#87e2ff":"#ffb464";
+        if(axis==="floor")circle(x(p),y(p),r*0.42,color);
+        else {
+          const key=axis==="x"?"y":"x";
+          line({...p,[key]:lo/500},{...p,[key]:hi/500},color,r*0.28);
+        }
+      }
       ctx.restore();
       const live = tracks
         .filter((t) => time < t.death)

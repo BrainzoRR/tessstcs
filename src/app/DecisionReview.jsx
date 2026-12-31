@@ -13,6 +13,12 @@ export function readLabel(read, ru) {
 }
 
 const groups = {
+  portal: "sound",
+  holdPair: "pair",
+  counterCall: "call",
+  duckPeek: "angle",
+  fastPeek: "angle",
+  respectAngle: "angle",
   baitAWP: "angle",
   wideSwing: "angle",
   slice: "angle",
@@ -52,6 +58,17 @@ const options = {
   angle: ["Углы", "Angles"],
 };
 const labels = {
+  holdPair: ["Занимают перекрёстные углы", "Set a crossfire"],
+  counterCall: ["Повторный контакт в прошлых раундах", "Repeated early contact"],
+  duckPeek: ["Выход с приседом", "Crouch peek"],
+  fastPeek: ["Выход на полной скорости", "Full-speed peek"],
+  respectAngle: ["Держит опасный угол", "Holds a dangerous corner"],
+  breach: ["Шум прохода", "Breach sound"],
+  tracer: ["Выстрел", "Gunfire"],
+  use: ["Открывает дверь", "Opens a door"],
+  break: ["Ломает преграду", "Breaks a panel"],
+  shot: ["Разбивает стекло выстрелом", "Shoots glass"],
+  he: ["Взрыв разрушает преграду", "HE destroys panel"],
   baitAWP: ["Выманивает выстрел AWP", "Baiting the AWP"],
   wideSwing: ["Широкий выход", "Wide swing"],
   slice: ["Проверяет угол шагом", "Slow clear"],
@@ -78,7 +95,7 @@ const labels = {
   jump: ["Прыжок", "Jump"],
   step: ["Шаги", "Steps"],
   land: ["Приземление", "Landing"],
-  pickup:["Подбор оружия","Pickup"],
+  pickup: ["Подбор оружия", "Pickup"],
   reload: ["Перезарядка", "Reload"],
   above: ["сверху", "above"],
   below: ["снизу", "below"],
@@ -118,9 +135,11 @@ export function DecisionReview({ round, ru, at, jump }) {
   );
   if (!events.length && !plans.length) return null;
   function describe(e) {
+    if (e.kind === "portal") return labels[e.cause][lang] + " · " + e.key;
     if (e.kind === "heard") return [labels[e.cue][lang], labels[e.band][lang], e.lane].join(" · ");
     return [
       labels[e.kind][lang],
+      e.area,
       e.lane,
       (e.to || e.base) && players.get(e.to ?? e.base)?.name,
       e.top && !e.cancelled && (ru ? "на ящик" : "onto box"),

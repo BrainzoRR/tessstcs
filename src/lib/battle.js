@@ -1,3 +1,5 @@
+import { setCrossfire } from "./threats.js";
+import { world, withPortals, blastPortals } from "./portals.js";
 import { equip, trackVelocity, momentum } from "./locomotion.js";
 import { blindRay, checkBlindRay, acquireSight, followThrough } from "./marksmanship.js";
 import { prepareIntent, planContest, pairEntry, syncEntry, clutchMove } from "./intent.js";
@@ -80,7 +82,10 @@ function utilityPlan(map, site, target, executeAt, opening, fake) {
   ].sort((a, b) => a[0] - b[0]);
 }
 
-export function playBattle({
+export function playBattle(options) {
+  return options.modern?.physical ? withPortals(options.map, () => battle(options)) : battle(options);
+}
+function battle({
   map,
   teams,
   lanes,
@@ -153,6 +158,7 @@ export function playBattle({
   const actions = [];
   const guns = droppedArms(map, bots, catalog, refresh, emit, actions);
   for (const b of bots) {
+    if (modern?.physical) b.physical = true;
     if (pro) {
       b.pro = true;
       const read = (b.ct ? defense : attack).sniper;
@@ -278,6 +284,32 @@ export function playBattle({
       throws.sort((a, b) => a[0] - b[0]);
     }
   }
+  if (modern?.physical) {
+    setCrossfire(map, cts, actions);
+    for (const [plan, squad, ct] of [
+      [defense, cts, true],
+      [attack, ts, false],
+    ]) {
+      const read = plan.counter;
+      const caller = squad.find((b) => b.p.isCaptain || b.p.role === "IGL");
+      if (!read || !caller) continue;
+      const at = Math.max(5, read.time - 2);
+      throws.push([at, ct, ct ? "he" : "flash", read.pos, read.lane]);
+      const anchor = squad.find(
+        (b) => b.lane === read.lane && !b.assigned && b.anchor.level === read.pos.level,
+      );
+      if (anchor) anchor.watch = read.pos;
+      actions.push({
+        kind: "counterCall",
+        at: 0,
+        id: caller.id,
+        lane: read.lane,
+        area: read.name,
+        aim: read.pos,
+      });
+    }
+    throws.sort((a, b) => a[0] - b[0]);
+  }
   if (modern && !fake) pairEntry(map, ts, carrier, target, executeAt, actions);
   let dropped = null;
   const key = (b) => b.team;
@@ -373,6 +405,7 @@ export function playBattle({
   }
   function detonate(e, at) {
     const { ct, grenade, site: lane, pos } = e;
+    if (grenade === "he") blastPortals(map, pos, e.actorId, at, actions, clearLine);
     const listeners = ct ? ts : cts;
     const witness = listeners.find((b) => alive(b) && near(b.pos, pos, 95));
     if (witness) {
@@ -387,7 +420,13 @@ export function playBattle({
           b.assigned ||
           b === carrier ||
           b.engaged ||
-          b.gun.id !== "AWP" ||
+          (b.gun.id !== "AWP" &&
+            !(
+              b.physical &&
+              (b.partner || b.lead || b.trade) &&
+              b.style.trust > 0.55 &&
+              distance(b.pos, pos) < 65
+            )) ||
           b.id === e.actorId ||
           (b.lane !== lane && distance(b.pos, pos) > 72) ||
           b.pos.level !== pos.level ||
@@ -571,6 +610,8 @@ export function playBattle({
       defenders = cts.filter(alive);
     if (!defenders.length) return finish(false, "elimination", at);
     if (!attackers.length && !plantedAt) return finish(true, "elimination", at);
+    if (modern?.physical)
+      for (const b of bots) b.advantage = (b.ct ? 1 : -1) * (defenders.length - attackers.length);
     if (advanced && at % 2 === 0) {
       for (const squad of [ts, cts]) control[squad[0].team].sample(map, squad, at, clouds, actions);
     }
@@ -599,8 +640,10 @@ export function playBattle({
       let clear = false;
       if (gap <= range) {
         if (clouds.length) clear = canSee(map, t.pos, ct.pos, clouds);
-        else if (pair.origin === t.pos && pair.end === ct.pos) clear = pair.clear;
+        else if (pair.origin === t.pos && pair.end === ct.pos && pair.revision === world?.revision)
+          clear = pair.clear;
         else {
+          pair.revision = world?.revision;
           pair.origin = t.pos;
           pair.end = ct.pos;
           pair.clear = clear = clearLine(map, t.pos, ct.pos);
@@ -645,6 +688,8 @@ export function playBattle({
           if (Math.cos(yaw - b.facing.yaw) > 0.75 && canSee(map, b.pos, f.pos, clouds)) {
             if (advanced) actions.push({ kind: "clear", id: b.id, at, target: id });
             b.memory.delete(id);
+            if (b.danger)
+              b.danger = b.danger.filter((s) => s.pos.level !== f.pos.level || distance(s.pos, f.pos) > 12);
             (b.cleared ??= new Map()).set(id, at);
           }
         }
@@ -677,13 +722,21 @@ export function playBattle({
         ? [...b.memory.values(), { kind: "visual", at, pos: b.sniper.pos, read: true }]
         : b.memory.values()) {
         if (
-          f.kind !== "visual" ||
+          (f.kind !== "visual" &&
+            !(
+              b.physical &&
+              f.kind === "sound" &&
+              f.band === "level" &&
+              ["plant", "tracer", "step"].includes(f.cue) &&
+              at - f.at <= 1.25
+            )) ||
           at - f.at > 2 ||
           distance(b.pos, f.pos) > 88 ||
           !clearLine(map, b.pos, f.pos)
         )
           continue;
         const smoke = !canSee(map, b.pos, f.pos, clouds);
+        if (f.kind === "sound" && !smoke) continue;
         if (!f.read && !smoke && (!b.leg || b.p.gameSense < 76)) continue;
         b.probeAfter = at + 3;
         if (random() > b.p.gameSense / (f.read ? 105 : smoke ? 135 : 240)) break;
@@ -694,6 +747,7 @@ export function playBattle({
         actions.push({
           id: b.id,
           kind: "prefire",
+          ...(b.physical && { source: f.cue ?? (f.read ? "read" : "visual") }),
           ...(modern && { ray: blindRay(b) }),
           at,
           from: b.pos,
@@ -759,7 +813,7 @@ export function playBattle({
           a: t.pos,
           b: ct.pos,
           edge: pair.edge,
-          ...(modern && { sight: [acquireSight(t, ct, at), acquireSight(ct, t, at)] }),
+          ...(modern && { sight: [acquireSight(t, ct, at, map), acquireSight(ct, t, at, map)] }),
           moving: [t, ct]
             .filter((x) => (modern ? momentum(x, at) > 0.4 : x.leg && x.leg.pace > x.speed * 0.58))
             .map((x) => x.id),
@@ -904,6 +958,13 @@ export function playBattle({
         ...label,
         lastDeath,
       });
+      if (modern?.physical)
+        for (const b of [t, ct]) {
+          if (b.gun.last > at - step && b.gun.last <= at && at >= (b.nextTracer ?? 0)) {
+            b.nextTracer = at + 1.25;
+            hear(map, b, "tracer", b.ct ? ts : cts, at, actions);
+          }
+        }
       if (!death) {
         if (pro)
           for (const b of [t, ct]) {
@@ -1246,7 +1307,8 @@ export function playBattle({
       if (!b.urgent) guns.seek(b, at, canSeek && advantage >= 0);
       if (modern && b.gun !== beforeGun) hear(map, b, "pickup", b.ct ? ts : cts, at, actions);
       if (!awareness) sweepCorner(map, b, at, actions);
-      else if (!plantedAt && !dropped && b !== carrier && !b.waitPush) jiggle(map, b, at, clouds, actions);
+      else if (!plantedAt && !dropped && b !== carrier && !b.waitPush && !(b.advantage > 0))
+        jiggle(map, b, at, clouds, actions);
       // A quiet player with a numerical lead holds the angle instead of
       // repeatedly exposing it. An isolated lurker can fake steps, then stop.
       if (

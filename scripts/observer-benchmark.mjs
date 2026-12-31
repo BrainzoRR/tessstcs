@@ -1,3 +1,4 @@
+import {replayPortals} from "../src/lib/portals.js";
 import { elevation } from "../src/lib/terrain.js";
 import { auditRound } from "../src/lib/audit.js";
 import { activeSmoke, library } from "../src/lib/lineups.js";
@@ -235,6 +236,7 @@ for (let i = 0; i < rounds; i++) {
     if (!canSee(s.mapName, positionAt(a, kill.elapsed), positionAt(b, kill.elapsed), clouds(kill.elapsed)))
       contacts.obscured++;
   }
+  const panels=s.actions.filter(a=>a.kind==="portal");
   // Count pair samples, not unique engagements. A player holding for
   // a trade can see an enemy who is already fighting a teammate.
   for (let at = 0; at < s.endedAt; at += step) {
@@ -243,7 +245,7 @@ for (let i = 0; i < rounds; i++) {
     for (const [t, a] of live) {
       if (t.side !== "T") continue;
       for (const [ct, b] of defending) {
-        if (distance(a, b) > 36 || !canSee(s.mapName, a, b, clouds(at))) continue;
+        if (distance(a, b) > 36 || !replayPortals(s.mapName,panels,at,()=>canSee(s.mapName, a, b, clouds(at)))) continue;
         contacts.nearbySamples++;
         // Preserve the old eight-pixel proximity counter. A player hull is
         // approximately 32 world units across, independent of radar scale.
@@ -257,7 +259,7 @@ for (let i = 0; i < rounds; i++) {
         if (500 * Math.max(Math.abs(a.x-b.x),Math.abs(a.y-b.y)) * units < 32 &&
             Math.abs(elevation(s.mapName,a)-elevation(s.mapName,b)) < 72) contacts.hullIntersections++;
         if (!s.bursts.some((f) => f.from <= at && f.until >= at && (f.t === t.id || f.ct === ct.id)))
-          contacts.noExchange++;
+          {contacts.noExchange++;if(args.includes("--detail"))console.error("missed",s.mapName,i,at,a,b);}
       }
     }
   }
