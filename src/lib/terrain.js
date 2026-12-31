@@ -23,7 +23,7 @@ export function floorZ(map, x, y, lower = false, under = false) {
     }
     // Movement, line traces and interpolated positions agree on cell boundaries.
     return (
-      surface(map, 4 * Math.floor(x / 4) + 2, 4 * Math.floor(y / 4) + 2, lower, under) +
+      surface(map, 4 * Math.floor(x / 4) + 2, 4 * Math.floor(y / 4) + 2, lower, under, !legacyGeometry) +
       (legacyGeometry || lower || under ? 0 : floorOffset(map, x, y))
     );
   }

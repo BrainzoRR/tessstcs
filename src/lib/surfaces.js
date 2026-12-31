@@ -53,7 +53,7 @@ function anubis(x, y, under) {
   return y < 180 ? 32 * slope(y, 180, 136) : 0;
 }
 
-function nuke(x, y, lower) {
+function nuke(x, y, lower, fine) {
   if (lower) {
     if (x >= 332) return -640 + 224 * slope(y, 328, 368);
     if (y < 220) return -480 - 160 * slope(y, 168, 208);
@@ -61,6 +61,9 @@ function nuke(x, y, lower) {
     return -640;
   }
   if (x >= 260 && x < 308 && y < 196) return -416 - 64 * slope(y, 188, 160);
+  // Hell connects CT to ramp below the northern edge of the Heaven catwalk.
+  // Keep the southern strip elevated so the ladder still leads onto Heaven.
+  if (fine && x >= 316 && x < 328 && y >= 220 && y < 228) return -416;
   if (x >= 260 && x < 328 && y >= 220 && y < 236) return -128;
   if (x >= 348 && y < 288) return -416 + 64 * slope(y, 288, 252) * slope(x, 348, 384);
   return -416;
@@ -120,7 +123,7 @@ const profiles = {
   Inferno: inferno,
   Cache: cache,
 };
-export function surface(map, x, y, lower, under) {
-  if (map === "Nuke") return nuke(x, y, lower);
+export function surface(map, x, y, lower, under, fine = true) {
+  if (map === "Nuke") return nuke(x, y, lower, fine);
   return profiles[map]?.(x, y, under) ?? 0;
 }

@@ -17,6 +17,14 @@ export function withLegacyGeometry(run) {
 const wall = Infinity;
 export const structures = {
   Nuke: [
+    // Stagger the two mouths of the lobby vestibule. The opaque roof
+    // formerly allowed a straight sightline from the T road into Hut.
+    [204, 252, 220, 256, wall],
+    [204, 256, 208, 260, wall],
+    [204, 268, 208, 300, wall],
+    [208, 280, 220, 284, wall],
+    [208, 296, 220, 300, wall],
+    [220, 244, 224, 268, wall],
     // Hut has a solid back, a lintel side and staggered openings to lobby and A.
     [260, 260, 276, 264, wall],
     [260, 280, 276, 284, wall],

@@ -105,11 +105,11 @@ export function prepareIntent(map, b, context, actions) {
 // The angle is fixed map knowledge, independent of where CTs actually are.
 export function stageLobby(map, b) {
   if (map !== "Nuke" || b.ct || b.assigned) return;
-  const door = point(legacyGeometry ? [266, 262] : [266, 274]);
+  const door = point(legacyGeometry ? [266, 262] : [206, 266]);
   const path = route(map, b.start, b.anchor);
   for (let d = 0; d <= path.length + 2; d += 2) {
     const p = walk(path, d);
-    if (distance(p, door) > 75 || !clearLine(map, p, door)) continue;
+    if (distance(p, door) > (legacyGeometry ? 75 : 12) || !clearLine(map, p, door)) continue;
     b.anchor = walk(path, Math.max(0, d - 12 - 4 * b.rank));
     break;
   }

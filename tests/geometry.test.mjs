@@ -161,3 +161,24 @@ test("inspector uses the last matching shot in a tick and accounts for crouching
   assert.equal(r.shot.at, 0.98);
   assert.equal(r.z - r.floor, 49);
 });
+
+test("Nuke ramp guard enters through Hell while Heaven remains on the ladder", () => {
+  const start = point([402, 230]);
+  const ramp = point([286, 186]);
+  const path = route("Nuke", start, ramp);
+  assert.ok(path.length < 156);
+  assert.ok(path.nodes.every((p) => p.y * 500 <= 234 && p.level === "upper"));
+  assert.ok(withLegacyGeometry(() => route("Nuke", start, ramp).nodes.some((p) => p.y * 500 > 250)));
+  assert.equal(route("Nuke", point([330, 230]), point([326, 230])).length, 36);
+  assert.ok(!clearLine("Nuke", point([322, 222]), point([322, 230])));
+});
+
+test("the approach to Lobby turns twice, blocking a straight spawn-to-A shot", () => {
+  const a = point([138, 282]),
+    b = point([278, 274]);
+  assert.ok(!clearLine("Nuke", a, b));
+  assert.ok(!clearLine("Nuke", b, a));
+  const path = route("Nuke", a, b);
+  assert.ok(path.length < 175 && path.nodes.some((p) => p.y * 500 <= 266));
+  assert.ok(clearLine("Nuke", point([226, 274]), point([266, 274])));
+});
