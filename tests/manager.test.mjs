@@ -53,7 +53,7 @@ test("weapon damage, reaction, sight height and reload conservation", () => {
 test("a lethal shot interrupts the other firing schedule, every miss still spends a bullet", () => {
   const actor = (x, id) => ({
     id,
-    pos: point([226, x]),
+    pos: point([222, x+32]),
     gun: loadGun("AK47"),
     p: { hp: 100, aim: 85, roundLoadout: { weaponType: "rifle" }, gameSense: 85, entry: 75 },
   });

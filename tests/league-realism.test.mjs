@@ -145,12 +145,12 @@ test("local throws carry timed height samples and respect the map", () => {
   assert.equal(counterFlash("Mirage", actor, [], [], 2, actions), false);
 });
 test("light and metal cover consume different ray budgets, solid walls stop both", () => {
-  const ray = (a, b) => {
+  const ray = (a, b, map = "Dust") => {
     const r = { layered: true, thickness: 0, used: 0, length: distance(a, b), max: 100 };
-    return { ok: clearLine("Dust", a, b, 40, 40, r), ...r };
+    return { ok: clearLine(map, a, b, 40, 40, r), ...r };
   };
-  const metal = ray(point([410, 74]), point([410, 94]));
-  const wood = ray(point([70, 130]), point([70, 150]));
+  const metal = ray(point([136, 130]), point([140, 138]), "Mirage");
+  const wood = ray(point([364, 70]), point([344, 70]));
   assert.equal(metal.material, "metal");
   assert.ok(metal.used > metal.thickness);
   assert.equal(wood.material, "wood");

@@ -9,7 +9,7 @@ function slimEvent(event) {
 
 function slimRound(round) {
   if (!round || typeof round !== "object") return round;
-  const { legacyGeometry, logs, startLoadouts, loadouts, orders, bursts, possession, looks, actions, ...rest } = round;
+  const { geometry11, legacyGeometry, logs, startLoadouts, loadouts, orders, bursts, possession, looks, actions, ...rest } = round;
   if (Array.isArray(rest.timeline)) rest.timeline = rest.timeline.filter(e=>!e?.gunHit).map(slimEvent);
   return rest;
 }

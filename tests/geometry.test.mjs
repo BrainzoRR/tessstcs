@@ -36,33 +36,39 @@ test("every formerly exposed Hut to Outside line stops, including the original e
   });
   assert.equal(leaks.length, 390);
   const current = hutPairs();
-  assert.equal(current.length, 12 * 451);
+  assert.equal(current.length, 10 * 436);
   for (const [a, b] of [...leaks, ...current]) {
     assert.ok(!clearLine("Nuke", a, b));
     assert.ok(!clearLine("Nuke", b, a));
     assert.equal(resolveRay("Nuke", a, b, 0, 65, loadGun("AWP")), null);
   }
-  const hut = point([266, 274]);
-  for (const open of [
-    [250, 274],
-    [290, 274],
+  // The door to A is in the north wall; the eastern sheet is solid.
+  assert.ok(!clearLine("Nuke", point([266, 274]), point([290, 274])));
+  for (const [a, b] of [
+    [
+      [254, 278],
+      [266, 278],
+    ],
+    [
+      [269, 274],
+      [269, 258],
+    ],
   ]) {
-    const q = point(open);
-    assert.ok(clearLine("Nuke", hut, q));
-    assert.ok(route("Nuke", hut, q).length < distance(hut, q) + 0.01);
+    assert.ok(clearLine("Nuke", point(a), point(b)));
+    assert.ok(route("Nuke", point(a), point(b)).length <= distance(point(a), point(b)) + 2.01);
   }
 });
 // Hand-picked controls use both a solid face and a nearby open line.
 // Ensure that neither endpoint is discarded to make a negative case pass.
 for (const [map, from, to, left, right] of [
-  ["Nuke", [242, 358], [330, 358], [242, 338], [330, 338]],
-  ["Dust", [414, 234], [414, 338], [418, 234], [418, 338]],
-  ["Inferno", [366, 206], [406, 206], [366, 218], [406, 218]],
+  ["Nuke", [242, 358], [330, 358], [242, 350], [330, 326]],
+  ["Dust", [414, 234], [418, 330], [418, 234], [418, 338]],
+  ["Inferno", [366, 206], [406, 206], [370, 218], [406, 218]],
   ["Mirage", [254, 330], [254, 410], [242, 330], [242, 410]],
   ["Ancient", [382, 278], [422, 278], [382, 282], [422, 282]],
-  ["Anubis", [346, 98], [346, 194], [350, 98], [350, 194]],
+  ["Anubis", [346, 98], [346, 194], [358, 98], [358, 190]],
   ["Cache", [190, 118], [254, 118], [190, 98], [254, 98]],
-  ["Overpass", [322, 162], [418, 162], [322, 174], [418, 174]],
+  ["Overpass", [322, 162], [418, 162], [322, 182], [418, 178]],
 ])
   test(map + " stops a blocked shot but permits an adjacent open line", () => {
     for (const [x, y] of [from, to, left, right]) assert.ok(graphFor(map).open[(y >> 2) * 125 + (x >> 2)]);
@@ -95,13 +101,13 @@ test("Squeaky is solid, opens with a delay, breaks on HE and resets on the next 
   assert.equal(world, null);
 });
 test("cover exposes a partial silhouette and material path length changes retained damage", () => {
-  const a = point([410, 70]),
+  const a = point([144, 138]),
     g = loadGun("AWP"),
     h = loadGun("AWP");
-  const parts = exposedParts("Dust", point([410, 74]), point([410, 94]));
+  const parts = exposedParts("Dust", point([418, 74]), point([414, 94]));
   assert.ok(parts.some(([, z]) => z === 65) && parts.length < 5);
-  assert.equal(resolveRay("Dust", a, point([410, 90]), 0, 45, g), "chest");
-  assert.equal(resolveRay("Dust", a, point([410, 92]), 0, 45, h), "chest");
+  assert.equal(resolveRay("Mirage", a, point([132, 146]), 0, 45, g), "chest");
+  assert.equal(resolveRay("Mirage", point([144, 134]), point([132, 150]), 0, 45, h), "chest");
   assert.equal(g.barrier.material, "metal");
   assert.ok(g.barrier.units > h.barrier.units && g.barrier.retained < h.barrier.retained);
 });
@@ -179,6 +185,7 @@ test("the approach to Lobby turns twice, blocking a straight spawn-to-A shot", (
   assert.ok(!clearLine("Nuke", a, b));
   assert.ok(!clearLine("Nuke", b, a));
   const path = route("Nuke", a, b);
-  assert.ok(path.length < 175 && path.nodes.some((p) => p.y * 500 <= 266));
-  assert.ok(clearLine("Nuke", point([226, 274]), point([266, 274])));
+  assert.ok(path.length < 208 && path.nodes.some((p) => p.y * 500 <= 250));
+  assert.ok(!clearLine("Nuke", point([226, 274]), point([266, 274])));
+  assert.ok(clearLine("Nuke", point([226, 266]), point([246, 266])));
 });

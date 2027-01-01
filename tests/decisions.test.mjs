@@ -94,9 +94,9 @@ test("Nuke distinguishes upper and lower and a distant reload cannot be heard th
 
 test("Dust pre-aim checks successive angles along a real route without any enemy data", () => {
   const path = dustPath(),
-    actor = bot("one", walk(path, 169)),
+    actor = bot("one", walk(path, 179)),
     log = [];
-  Object.assign(actor, { path, offset: 169, leg: { pace: 21 } });
+  Object.assign(actor, { path, offset: 179, leg: { pace: 21 } });
   assert.ok(checkAngles("Dust", actor, 10, [], log));
   checkAngles("Dust", actor, 10.25, [], log);
   assert.ok(checkAngles("Dust", actor, 10.5, [], log));

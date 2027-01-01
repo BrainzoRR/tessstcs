@@ -1,3 +1,5 @@
+import { withGeometry11 } from "../src/lib/geometry.js";
+import { projectRay } from "../src/lib/marksmanship.js";
 import {replayPortals} from "../src/lib/portals.js";
 import { elevation } from "../src/lib/terrain.js";
 import { auditRound } from "../src/lib/audit.js";
@@ -18,6 +20,10 @@ function count(name, fallback, max) {
   }
   return value;
 }
+const rays = args.includes("--rays");
+const previous = args.includes("--v11");
+if (previous && !rays) throw Error("--v11 is supported only with --rays");
+if (rays && args.includes("--audit")) throw Error("Run --rays and --audit separately");
 const rounds = count("rounds", 300, 10000);
 const seed = option("seed", "sim-benchmark-v1");
 if (!seed || seed.startsWith("--")) throw new Error("--seed needs a value");
@@ -119,7 +125,7 @@ const contacts = {
   fire: 0,
 };
 for (let i = 0; i < rounds; i++) {
-  const { summary: s } = simulate(i);
+  const { summary: s } = previous ? withGeometry11(() => simulate(i)) : simulate(i);
   const speed = mapLayout(s.mapName).speed;
   const r = (results[s.mapName] ??= {
     n: 0,
@@ -153,6 +159,23 @@ for (let i = 0; i < rounds; i++) {
   if (s.timeline.some((e, i, list) => i && e.elapsed < list[i - 1].elapsed)) invalid++;
   const movement = buildMovement(s);
   const { tracks } = movement;
+  if (rays) {
+    // Successful direct shots only. Use simulation tick positions
+    // and recorded dispersion, not the centres of the two actors.
+    const actors = new Map(tracks.map((t) => [t.id, t]));
+    for (const shot of s.actions) {
+      if (shot.kind !== "shot" || !shot.damage || !shot.ray || shot.throughCover) continue;
+      const tick = Math.ceil(shot.at / step) * step;
+      const from = positionAt(actors.get(shot.id), tick);
+      const to = positionAt(actors.get(shot.target), tick);
+      const { point: p, height } = projectRay(s.mapName, from, to, shot.ray.x, shot.ray.z);
+      console.log(JSON.stringify([
+        s.mapName, from.x * 500, from.y * 500, elevation(s.mapName, from) + 64,
+        p.x * 500, p.y * 500, elevation(s.mapName, p) + height, i,
+      ]));
+    }
+    continue;
+  }
   if (args.includes("--audit")) {
     for (const issue of auditRound(s, movement)) {
       if (issue.warning) {
@@ -281,7 +304,7 @@ for (let i = 0; i < rounds; i++) {
     }
   }
 }
-console.table(
+if (!rays) console.table(
   Object.entries(results).map(([map, r]) => ({
     map,
     n: r.n,
@@ -303,7 +326,7 @@ console.table(
     ct: median(r.gapCT),
   })),
 );
-console.log({ invalid, travel, ...contacts, ...combat });
+if (!rays) console.log({ invalid, travel, ...contacts, ...combat });
 if (args.includes("--audit")) {
   const reference = {
     Ancient: [0.469, 25, 64, 0.612],

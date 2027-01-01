@@ -1,5 +1,6 @@
+import { occlusion, closedStep, clipsVolume } from "./occlusion.js";
 import { obstacle } from "./portals.js";
-import { physicalCover, legacyGeometry, edgeMasks, clipsEdge } from "./geometry.js";
+import { physicalCover, geometry11, legacyGeometry, edgeMasks, clipsEdge } from "./geometry.js";
 import { classic, crossings, cover, floorZ, elevation } from "./terrain.js";
 import grids from "./routeGrid.json" with { type: "json" };
 import { resolveRadarPosition, spawnInRadarRegion } from "./radar.js";
@@ -162,6 +163,7 @@ export function location(map, zone, site, seed) {
 
 const size = 125;
 const count = size * size;
+const graphs11 = new Map();
 const archiveGraphs = new Map();
 const currentGraphs = new Map(),
   classicGraphs = new Map();
@@ -218,12 +220,19 @@ const center = (i, bridge) => ({
   ...(bridge && i >= count ? { under: true } : {}),
 });
 export const distance = (a, b) => 500 * Math.sqrt((a.x - b.x) ** 2 + (a.y - b.y) ** 2);
-export function graphFor(map) {
-  const graphs = classic ? classicGraphs : legacyGeometry ? archiveGraphs : currentGraphs;
-  if (graphs.has(map)) return graphs.get(map);
+export function graphFor(map, { survey = false } = {}) {
+  const graphs = classic
+    ? classicGraphs
+    : legacyGeometry
+      ? archiveGraphs
+      : geometry11
+        ? graphs11
+        : currentGraphs;
+  if (!survey && graphs.has(map)) return graphs.get(map);
   const bridge = crossings[map];
   const open = new Uint8Array(map === "Nuke" || bridge ? count * 2 : count);
   const fine = !classic && !legacyGeometry;
+  const volumes = fine && !geometry11 && !survey ? occlusion(map, open.length) : null;
   const boundary = fine ? edgeMasks(map, open.length) : null;
   const height = new Float32Array(open.length);
   const metal = new Uint8Array(open.length);
@@ -264,16 +273,24 @@ export function graphFor(map) {
     }
   }
   if (boundary) for (let i = 0; i < open.length; i++) if (boundary[i] & 0x660) open[i] = 0;
-  const nearest = (p) => {
+  // Keep the passage graph connected through tight corners, but never
+  // select a firing position in a wall or plan a hold on a door jamb.
+  const tight = new Uint8Array(open.length);
+  if (volumes)
+    for (let i = 0; i < open.length; i++) {
+      // The four central tiles at standing eye height (60–67u).
+      if (volumes.layers[(i << 4) + 5] & 0x660) tight[i] = 1;
+    }
+  const nearest = (p, moving = false) => {
     const mid =
       (p.level === "lower" || p.under ? count : 0) + Math.floor(p.y * size) * size + Math.floor(p.x * size);
-    if (open[mid]) return mid;
+    if (open[mid] && (moving || !tight[mid])) return mid;
     let best = Infinity,
       chosen;
     for (let r = 1; r < size && r * 4 < best + 6; r++) {
       for (let a = -r; a <= r; a++)
         for (const n of [mid + a - r * size, mid + a + r * size, mid + a * size - r, mid + a * size + r]) {
-          if (!open[n]) continue;
+          if (!open[n] || tight[n]) continue;
           const node = center(n, bridge);
           if (node.level !== p.level || !!node.under !== !!p.under) continue;
           const d = distance(node, p);
@@ -338,10 +355,7 @@ export function graphFor(map) {
         [282, 169],
         [282, 169],
       ],
-      [
-        [273, 303],
-        [258, 305],
-      ],
+      [fine && !geometry11 ? [278, 302] : [273, 303], [258, 305]],
       [
         [345, 346],
         [345, 346],
@@ -372,6 +386,7 @@ export function graphFor(map) {
   // treads. A diagonal must pass both orthogonal routes AND the rise test.
   function neighbor(at, dir) {
     const n = adjacent(at, dir);
+    if (volumes && closedStep(volumes, at, n)) return -1;
     if (boundary && (boundary[at] || boundary[n])) {
       const dx = Math.abs(dir) === 1 ? dir * 4 : 0,
         dy = Math.abs(dir) === 1 ? 0 : Math.sign(dir) * 4;
@@ -419,7 +434,7 @@ export function graphFor(map) {
     for (const [x, y, dir] of ledges[map] ?? []) {
       const at = Math.floor(y / 4) * size + Math.floor(x / 4),
         to = at + dir;
-      if (open[at] && open[to] && height[at] - height[to] > 32) links.set(at, to);
+      if (open[at] && open[to] && !tight[at] && !tight[to] && height[at] - height[to] > 32) links.set(at, to);
     }
   }
   // Every cell has four cardinal edges, up to four diagonals and one
@@ -436,6 +451,7 @@ export function graphFor(map) {
       steps[i] = step;
       if (!open[next - 1] || !open[next + 1] || !open[next - size] || !open[next + size])
         penalty[next] = 0.36;
+      if (tight[next]) penalty[next] = 2;
     }
     for (const dx of [-1, 1]) {
       const horizontal = neighbor(at, dx);
@@ -445,6 +461,7 @@ export function graphFor(map) {
         const vertical = neighbor(at, dy);
         if (
           (classic || Math.abs(height[at + dx + dy] - height[at]) <= 32) &&
+          (!volumes || !closedStep(volumes, at, at + dx + dy)) &&
           open[horizontal] &&
           open[vertical] &&
           (!boundary ||
@@ -468,6 +485,7 @@ export function graphFor(map) {
   }
   const graph = {
     links,
+    volumes,
     boundary,
     open,
     nearest,
@@ -482,7 +500,7 @@ export function graphFor(map) {
     penalty,
     computeNeighbors,
   };
-  graphs.set(map, graph);
+  if (!survey) graphs.set(map, graph);
   return graph;
 }
 
@@ -512,7 +530,7 @@ export function route(map, start, end) {
     return { nodes: [start], lengths: [0], length: 0 };
   const { open, nearest, cache, bridge, links, degree, edges, steps, penalty, computeNeighbors } =
     graphFor(map);
-  const from = nearest(start),
+  const from = nearest(start, true),
     to = nearest(end);
   if (from === undefined || to === undefined) throw new Error("Unreachable floor on " + map);
   if (!classic && from === to && distance(start, end) < 0.001) {
@@ -631,7 +649,7 @@ export function clearLine(map, a, b, eye = 64, target = 64, penetration = null) 
     [a, b] = [b, a];
     [eye, target] = [target, eye];
   }
-  const { open, height, solid, metal, bridge, boundary } = graphFor(map);
+  const { open, height, solid, metal, bridge, boundary, volumes } = graphFor(map);
   const x = a.x * size,
     y = a.y * size,
     dx = b.x * size - x,
@@ -671,6 +689,22 @@ export function clearLine(map, a, b, eye = 64, target = 64, penetration = null) 
     )
       return true;
     const floor = height[i];
+    if (
+      volumes?.occupied[i] &&
+      clipsVolume(
+        volumes,
+        i,
+        (x - (i % size)) * 4,
+        (y - Math.floor((i % count) / size)) * 4,
+        dx * 4,
+        dy * 4,
+        z0 - floor,
+        z1 - z0,
+        enter,
+        exit,
+      )
+    )
+      return true;
     const low = Math.min(za, zb) - floor;
     if (low > (open[i] ? 3 : solid[i])) return false;
     // Only the low, modelled cover pieces qualify. A full-height wall,
@@ -730,6 +764,15 @@ export function heightCue(map, p) {
     let prev = at;
     for (let d = 1; d <= 6; d++) {
       const i = at + d * dir;
+      if (
+        bridge &&
+        !geometry11 &&
+        !legacyGeometry &&
+        !classic &&
+        open[i + count] &&
+        Math.abs(height[i + count] - height[at]) <= 32
+      )
+        return -1;
       if (!open[i]) break;
       if (bridge && open[i + count] && Math.abs(height[i] - height[at]) <= 32) return 1;
       const dz = height[prev] - height[i];
