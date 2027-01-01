@@ -1,5 +1,5 @@
 import { obstacle, openPortal } from "./portals.js";
-import { legacyGeometry, withLegacyGeometry, geometry11, withGeometry11 } from "./geometry.js";
+import { legacyGeometry, withLegacyGeometry, geometry11, withGeometry11, geometry12, withGeometry12 } from "./geometry.js";
 import { stride } from "./locomotion.js";
 import {
   clearLine,
@@ -192,7 +192,7 @@ function yieldLanding(map, b, other, at) {
   }
 }
 
-export function advance(map, b, at, fire, enemies, clouds = []) {
+export function advance(map, b, at, fire, enemies, clouds = [], allies = []) {
   if (!b.path || b.offset >= b.path.length) return;
   const requested =
     (b.pro ? Math.min(b.pace * (at < b.swingUntil ? 1.18 : at < b.slowUntil ? 0.72 : 1), b.speed) : b.pace) *
@@ -216,13 +216,21 @@ export function advance(map, b, at, fire, enemies, clouds = []) {
       return;
     }
   }
+  // At a vertical link the two landings may have identical XY. A change
+  // of floor still closes the distance, even when both 2D distances are 0.
+  const landing = b.habits && b.pos.level !== pos.level;
+  if (landing && allies.some(o => o !== b && o.p.alive && o.pos.level === pos.level &&
+      distance(pos, o.pos) < 5 && clearLine(map, pos, o.pos))) {
+    hold(b);
+    return;
+  }
   // Do not let opponents pass through one another inside a smoke.
   const blocker = enemies.find(
     (o) =>
       o.p.alive &&
       o.pos.level === pos.level &&
       distance(pos, o.pos) < 15 &&
-      distance(pos, o.pos) < distance(b.pos, o.pos) &&
+      (landing || distance(pos, o.pos) < distance(b.pos, o.pos)) &&
       clearLine(map, pos, o.pos) &&
       // At a blind corner the next step can be the first visible one.
       // Stopping on the hidden side would deadlock both actors indefinitely.
@@ -282,6 +290,7 @@ export function maneuver(map, b, at, stage, destination, pace, roam) {
 }
 
 export function buildMovement(round) {
+  if (round.geometry12 && !geometry12) return withGeometry12(() => buildMovement(round));
   if (round.geometry11 && !geometry11) return withGeometry11(() => buildMovement(round));
   if (round.legacyGeometry && !legacyGeometry) return withLegacyGeometry(() => buildMovement(round));
   if (round.classic && !classic) return withClassicTerrain(() => buildMovement(round));

@@ -1,5 +1,5 @@
-import {world,replayPortals,centerOf} from "../lib/portals.js";
-import {physicalCover,withLegacyGeometry, withGeometry11} from "../lib/geometry.js";
+import { world, replayPortals, centerOf } from "../lib/portals.js";
+import { physicalCover, withLegacyGeometry, withGeometry11, withGeometry12 } from "../lib/geometry.js";
 import { sightPair } from "../lib/studio.js";
 import { readLabel } from "./DecisionReview";
 import { heightCue } from "../lib/navigation.js";
@@ -8,8 +8,9 @@ import { activeSmoke, trace } from "../lib/lineups.js";
 import { title as tacticName } from "./MatchDesk";
 import { spottedBy, individualSight, radarMemory } from "../lib/broadcast.js";
 import { useEffect, useRef } from "react";
+import { shotFrame } from "../lib/shotFrame.js";
 import { tracerEnd } from "../lib/marksmanship.js";
-import { positionAt, canSee, step } from "../lib/movement.js";
+import { positionAt, canSee } from "../lib/movement.js";
 import { spreadNumbers, streamTime } from "../lib/stream.js";
 
 export const palettes = {
@@ -79,6 +80,7 @@ export function Observer({ motion, view, frame, level }) {
       ctx.lineTo(x(b), y(b));
       ctx.stroke();
     }
+    const flights = new Map();
     function drawArea(e, time) {
       const cx = x(e.pos),
         cy = y(e.pos);
@@ -88,29 +90,34 @@ export function Observer({ motion, view, frame, level }) {
       const flash = e.grenade === "flash",
         blast = e.grenade === "he";
       const hue = flash ? "#7af5ff" : blast ? "#ff6565" : fire ? "#ffa14d" : "#d7eeff";
-      if (age < 0) {
-        const t = 1 + age / (e.elapsed - (e.thrownAt ?? e.elapsed - 1.6));
-        if (t < 0 || !e.origin || e.origin.level !== level) return;
-        const path = trace(round.mapName, e);
-        const f = t * (path.length - 1),
-          index = Math.floor(f),
-          p = path[index],
-          q = path[index + 1] ?? p;
-        const px = x(p) + (x(q) - x(p)) * (f - index),
-          py = y(p) + (y(q) - y(p)) * (f - index);
+      if (age < 0.32 && e.origin?.level === level) {
+        const duration = Math.max(0.01, e.elapsed - (e.thrownAt ?? e.elapsed - 1.6));
+        const t = Math.min(1, 1 + age / duration);
+        if (t < 0) return;
+        if (!flights.has(e)) flights.set(e, trace(round.mapName, e));
+        const path = flights.get(e);
+        const f = t * (path.length - 1);
+        const at = (k) => {
+          const i = Math.floor(k),
+            p = path[i],
+            q = path[i + 1] ?? p;
+          return { x: p.x + (q.x - p.x) * (k - i), y: p.y + (q.y - p.y) * (k - i) };
+        };
+        const tail = Math.max(0, f - (path.length - 1) * 0.68);
+        const head = at(f);
         ctx.save();
-        ctx.setLineDash([4, 3]);
-        ctx.strokeStyle = hue;
-        ctx.lineWidth = 2;
-        ctx.beginPath();
-        ctx.moveTo(x(path[0]), y(path[0]));
-        for (let i = 1; i <= index; i++) ctx.lineTo(x(path[i]), y(path[i]));
-        ctx.lineTo(px, py);
-        ctx.stroke();
+        ctx.lineCap = "round";
+        for (let k = tail; k < f; ) {
+          const next = Math.min(f, Math.floor(k) + 1, k + (path.length - 1) / 12);
+          const intensity = (next - tail) / (f - tail);
+          ctx.globalAlpha = (0.12 + intensity * 0.82) * (1 - Math.max(age, 0) / 0.32);
+          line(at(k), at(next), hue, 1 + 1.7 * intensity);
+          k = next;
+        }
         ctx.restore();
-        circle(px, py, r * 0.48, hue, "#04151e", 2);
-        return;
+        if (age < 0) circle(x(head), y(head), r * 0.48, hue, "#04151e", 2);
       }
+      if (age < 0) return;
       if (e.blocked) return;
       if (flash || blast) {
         ctx.save();
@@ -183,33 +190,38 @@ export function Observer({ motion, view, frame, level }) {
 
     let request;
     const byId = new Map(tracks.map((t) => [t.id, t]));
+    const paths = new Map();
     const shots = (round.actions ?? []).filter((a) => a.kind === "shot");
     const drops = (round.actions ?? []).filter((a) => a.kind === "drop" && a.pos.level === level);
     // Build the two cover paths once per view. A faint rim follows the
     // same cell boundaries used for the shot and the player's route.
     const low = new Path2D(),
       tall = new Path2D();
-    const key=round.mapName + (level === "lower" ? "Lower" : "");
-    const changes=round.actions?.filter(e=>e.kind==="portal");
+    const key = round.mapName + (level === "lower" ? "Lower" : "");
+    const changes = round.actions?.filter((e) => e.kind === "portal");
     const walls = () => physicalCover(key, cover[key] ?? []);
-    const boxes = round.classic || round.legacyGeometry
-      ? (cover[key] ?? [])
-      : round.geometry11 ? withGeometry11(walls) : walls();
+    const boxes =
+      round.classic || round.legacyGeometry
+        ? (cover[key] ?? [])
+        : round.geometry11
+          ? withGeometry11(walls)
+          : walls();
     const edge = (n) => (Math.ceil((n - 2) / 4) * 4) / 500;
     if (!round.classic)
       for (const [l, t, w, h, z] of boxes) {
-        if (z > 176 && z!==Infinity) continue;
+        if (z > 176 && z !== Infinity) continue;
         const a = { x: edge(l), y: edge(t) },
           b = { x: edge(w), y: edge(h) };
         (z < 64 ? low : tall).rect(x(a), y(a), x(b) - x(a), y(b) - y(a));
       }
     const draw = () => {
       const time = clock ? clock.current : streamTime(plan, Date.now() - started);
-      const frame=()=>paint(time);
-      if(round.classic)return withClassicTerrain(frame);
-      if(round.legacyGeometry)return withLegacyGeometry(frame);
-      if(round.geometry11)return withGeometry11(()=>replayPortals(round.mapName,changes,time,frame));
-      return replayPortals(round.mapName,changes,time,frame);
+      const frame = () => paint(time);
+      if (round.classic) return withClassicTerrain(frame);
+      if (round.legacyGeometry) return withLegacyGeometry(frame);
+      if (round.geometry12) return withGeometry12(() => replayPortals(round.mapName, changes, time, frame));
+      if (round.geometry11) return withGeometry11(() => replayPortals(round.mapName, changes, time, frame));
+      return replayPortals(round.mapName, changes, time, frame);
     };
     const paint = (time) => {
       ctx.clearRect(0, 0, frame.width, frame.height);
@@ -223,15 +235,15 @@ export function Observer({ motion, view, frame, level }) {
       ctx.strokeStyle = "#ffe4a980";
       ctx.stroke(low);
       ctx.setLineDash([]);
-      for(const panel of world?.closed??[]){
-        const p=centerOf(panel);
-        if(p.level!==level || player)continue;
-        const [,,axis,,lo,hi]=panel;
-        const color=panel[1]==="glass"?"#87e2ff":"#ffb464";
-        if(axis==="floor")circle(x(p),y(p),r*0.42,color);
+      for (const panel of world?.closed ?? []) {
+        const p = centerOf(panel);
+        if (p.level !== level || player) continue;
+        const [, , axis, , lo, hi] = panel;
+        const color = panel[1] === "glass" ? "#87e2ff" : "#ffb464";
+        if (axis === "floor") circle(x(p), y(p), r * 0.42, color);
         else {
-          const key=axis==="x"?"y":"x";
-          line({...p,[key]:lo/500},{...p,[key]:hi/500},color,r*0.28);
+          const key = axis === "x" ? "y" : "x";
+          line({ ...p, [key]: lo / 500 }, { ...p, [key]: hi / 500 }, color, r * 0.28);
         }
       }
       ctx.restore();
@@ -448,23 +460,35 @@ export function Observer({ motion, view, frame, level }) {
         const { a, b } = burst;
         if (burst.passive !== burst.t) firing.set(burst.t, b);
         if (burst.passive !== burst.ct) firing.set(burst.ct, a);
-        const shot = shots.findLast(
-          (o) =>
-            o.at <= time &&
-            o.at >= burst.from &&
-            time - o.at < 0.15 &&
-            ((o.id === burst.t && o.target === burst.ct) || (o.id === burst.ct && o.target === burst.t)),
-        );
-        if (!shot && (shots.length || !round.classic)) continue;
-        const tick = shot && Math.ceil(shot.at / step) * step;
-        const from = shot ? positionAt(byId.get(shot.id), tick) : a;
-        const to = shot ? positionAt(byId.get(shot.target), tick) : b;
-        if(from.level!==level || to.level!==level) continue;
-        const q = shot ? Math.min(1, (time - shot.at) / 0.09) : 0.5;
-        const tip = tracerEnd(round.mapName, from, to, shot);
-        line(from, tip, "#492312", Math.max(2, r * 0.46));
-        line(from, tip, shot?.part ? "#ffcf60" : "#fac785ab", Math.max(1.6, r * 0.24));
-        circle(x(from) + (x(tip) - x(from)) * q, y(from) + (y(tip) - y(from)) * q, r * 0.31, "#fffde6");
+        if (round.classic && !shots.length) line(a, tracerEnd(round.mapName, a, b), "#ffc675", 2);
+      }
+      for (const shot of shots) {
+        const age = time - shot.at;
+        if (age < 0 || age > 0.29) continue;
+        if ((vision || player) && (!ids.has(shot.id) || !ids.has(shot.target))) continue;
+        if (!paths.has(shot)) paths.set(shot, shotFrame(round.mapName, changes, byId, shot));
+        const path = paths.get(shot);
+        if (!path || path.from.level !== level) continue;
+        const { from, tip, clipped } = path;
+        const along = (t) => ({ x: from.x + (tip.x - from.x) * t, y: from.y + (tip.y - from.y) * t });
+        const head = along(Math.min(1, age / 0.055));
+        const tail = along(Math.max(0, (age - 0.055) / 0.24));
+        ctx.save();
+        ctx.globalAlpha = 1 - age / 0.29;
+        line(tail, head, "#492312", Math.max(2, r * 0.46));
+        line(tail, head, shot.damage ? "#ffcf60" : "#fac785bb", Math.max(1.6, r * 0.24));
+        if (age < 0.08) circle(x(head), y(head), r * 0.31, "#fffde6");
+        const t = (age - 0.055) / 0.235;
+        if (t >= 0 && shot.damage) {
+          circle(x(tip), y(tip), r * (0.65 + t), "#ff7c3911", shot.part === "head" ? "#fff" : "#ff9d59", 2);
+        } else if (t >= 0 && clipped) {
+          const angle = Math.atan2(from.y - tip.y, from.x - tip.x);
+          for (const a of [angle - 0.85, angle + 0.18, angle + 1]) {
+            const spark = (d) => ({ x: tip.x + (Math.cos(a) * d) / 500, y: tip.y + (Math.sin(a) * d) / 500 });
+            line(spark(t * 4), spark(2 + t * 5), "#ffe49a", 1.6);
+          }
+        }
+        ctx.restore();
       }
       const possession = movement.possession.findLast((p) => p.at <= time);
       if (!vision && possession?.pos?.level === level && (!plant || time < plant.elapsed)) {

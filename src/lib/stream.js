@@ -1,4 +1,4 @@
-import {breakMs} from "./studio.js";
+import { breakMs } from "./studio.js";
 // The simulator has already computed the result. Only reveal information
 // available at this playback frame, including at halftime and in overtime.
 export function streamState(summary, events, playing) {
@@ -59,7 +59,7 @@ export function streamPlan(round, minutes, mapEnd, intro = 0) {
   }
   points.sort((a, b) => a.ms - b.ms);
   const kills = round.timeline.filter((e) => e.kind === "kill");
-  const decisive = kills.findLast((e) => e.killerTeamKey === round.winnerKey) ?? kills.at(-1);
+  const decisive = replayPick(round, kills);
   const finish = Math.min(round.endedAt, (decisive?.elapsed ?? round.endedAt) + 1);
   return {
     points,
@@ -77,7 +77,14 @@ export function streamPlan(round, minutes, mapEnd, intro = 0) {
 export function streamTime(plan, ms) {
   if (ms < plan.intro) return 0;
   if (ms >= plan.replayStart && ms < plan.replayEnd && plan.decisive) {
-    return Math.max(0, plan.finish - (7 * (plan.replayEnd - ms)) / (plan.replayEnd - plan.replayStart));
+    const t = (ms - plan.replayStart) / (plan.replayEnd - plan.replayStart);
+    const impact = plan.decisive.elapsed;
+    // Run in fast, then spend most of the replay on the final correction.
+    const lead = Math.max(0, impact - 4.2),
+      slow = Math.max(lead, impact - 0.62);
+    if (t < 0.34) return lead + ((slow - lead) * t) / 0.34;
+    if (t < 0.79) return slow + ((impact - slow) * (t - 0.34)) / 0.45;
+    return impact + ((plan.finish - impact) * (t - 0.79)) / 0.21;
   }
   const i = plan.points.findIndex((p) => p.ms > ms);
   if (i < 0) return plan.points.at(-1).at;
@@ -141,19 +148,54 @@ export function duelCamera(frag, view, limit = 1.95) {
 export function directorPlan(round, plan) {
   if (!plan) return [];
   const cuts = [];
-  const clock = (t) => plan.points.find((p) => p.at >= t)?.ms ?? plan.live;
+  const clock = (t) => {
+    const k = plan.points.findIndex((p) => p.at >= t);
+    if (k < 0) return plan.live;
+    const b = plan.points[k],
+      a = plan.points[k - 1];
+    if (!a || b.at === a.at) return b.ms;
+    return a.ms + ((b.ms - a.ms) * (t - a.at)) / (b.at - a.at);
+  };
   for (const b of round.bursts ?? []) {
     if (b.until <= b.from || b.collateral || b.a.level !== b.b.level) continue;
     const start = Math.max(plan.intro, clock(b.from) - 620),
       end = Math.min(plan.live, clock(b.until) + 430);
     const prev = cuts.at(-1);
     const points = [b.a, b.b];
-    if (prev && start - prev.end < 350) {
+    // Do not let a chain of unrelated contacts lock the whole map wide.
+    const weight = (round.actions ?? []).reduce(
+      (s, a) =>
+        a.kind === "shot" &&
+        a.at >= b.from &&
+        a.at <= b.until &&
+        ((a.id === b.t && a.target === b.ct) || (a.id === b.ct && a.target === b.t))
+          ? s + 1 + (a.damage ?? 0) / 20
+          : s,
+      0,
+    );
+    if (prev && start - prev.end < 350 && start - prev.start > 1800) {
+      const cut = Math.min(prev.end, Math.max(prev.start + 900, start + 270));
+      prev.end = cut;
+      cuts.push({
+        start: cut,
+        end: Math.max(cut + 100, end),
+        points: [...points],
+        best: points,
+        weight,
+        runner: 0,
+      });
+    } else if (prev && start - prev.end < 350) {
       prev.end = Math.max(prev.end, end);
       prev.points.push(...points);
-    } else cuts.push({ start, end, points });
+      if (weight > prev.weight) {
+        prev.runner = prev.weight;
+        prev.best = points;
+        prev.weight = weight;
+      } else prev.runner = Math.max(prev.runner, weight);
+    } else cuts.push({ start, end, points: [...points], best: points, weight, runner: 0 });
   }
-  return cuts.map(({ start, end, points }) => {
+  return cuts.map(({ start, end, points, best, weight, runner }) => {
+    if (weight >= 4 && weight > runner * 1.6) points = best;
     const level = points[0].level;
     const xs = points.map((p) => p.x),
       ys = points.map((p) => p.y);
@@ -161,7 +203,8 @@ export function directorPlan(round, plan) {
     const wide = span > 0.32 || points.some((p) => p.level !== level);
     return {
       start,
-      end,
+      end: Math.min(plan.live, end),
+      level: best[0].level,
       focus: wide
         ? null
         : {
@@ -171,4 +214,31 @@ export function directorPlan(round, plan) {
           },
     };
   });
+}
+
+// Prefer an exceptional play over a routine final kill. Score only the
+// post-round replay; the live HUD and kill feed still use the current time.
+export function replayPick(round, kills) {
+  let best,
+    score = -Infinity;
+  for (const k of kills) {
+    const chain = kills.filter(
+      (e) => e.killerId === k.killerId && e.elapsed <= k.elapsed && k.elapsed - e.elapsed < 4,
+    ).length;
+    const won = k.killerTeamKey === round.winnerKey;
+    const clutch = round.clutch && k.killerNickname === round.clutch.nickname && won;
+    const value =
+      Number(won) * 2 +
+      (chain - 1) * 3 +
+      (clutch ? 4 : 0) +
+      (k.collateral ? 5 : 0) +
+      (k.throughCover ? 2 : 0) +
+      (k.throughSmoke ? 2 : 0) +
+      (k.headshot ? 0.6 : 0);
+    if (value >= score) {
+      best = k;
+      score = value;
+    }
+  }
+  return best;
 }

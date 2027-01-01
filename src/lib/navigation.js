@@ -1,6 +1,6 @@
-import { occlusion, closedStep, clipsVolume } from "./occlusion.js";
+import { laneCost, occlusion, closedStep, clipsVolume } from "./occlusion.js";
 import { obstacle } from "./portals.js";
-import { physicalCover, geometry11, legacyGeometry, edgeMasks, clipsEdge } from "./geometry.js";
+import { physicalCover, geometry12, geometry11, legacyGeometry, edgeMasks, clipsEdge } from "./geometry.js";
 import { classic, crossings, cover, floorZ, elevation } from "./terrain.js";
 import grids from "./routeGrid.json" with { type: "json" };
 import { resolveRadarPosition, spawnInRadarRegion } from "./radar.js";
@@ -163,6 +163,7 @@ export function location(map, zone, site, seed) {
 
 const size = 125;
 const count = size * size;
+const graphs12 = new Map();
 const graphs11 = new Map();
 const archiveGraphs = new Map();
 const currentGraphs = new Map(),
@@ -227,12 +228,14 @@ export function graphFor(map, { survey = false } = {}) {
       ? archiveGraphs
       : geometry11
         ? graphs11
-        : currentGraphs;
+        : geometry12
+          ? graphs12
+          : currentGraphs;
   if (!survey && graphs.has(map)) return graphs.get(map);
   const bridge = crossings[map];
   const open = new Uint8Array(map === "Nuke" || bridge ? count * 2 : count);
   const fine = !classic && !legacyGeometry;
-  const volumes = fine && !geometry11 && !survey ? occlusion(map, open.length) : null;
+  const volumes = fine && !geometry11 && !survey ? occlusion(map, open.length, !geometry12) : null;
   const boundary = fine ? edgeMasks(map, open.length) : null;
   const height = new Float32Array(open.length);
   const metal = new Uint8Array(open.length);
@@ -448,7 +451,7 @@ export function graphFor(map, { survey = false } = {}) {
       if (!open[next]) return;
       const i = at * 9 + degree[at]++;
       edges[i] = next;
-      steps[i] = step;
+      steps[i] = step + (volumes?.nav ? laneCost(volumes.nav, at, next) : 0);
       if (!open[next - 1] || !open[next + 1] || !open[next - size] || !open[next + size])
         penalty[next] = 0.36;
       if (tight[next]) penalty[next] = 2;
@@ -718,6 +721,18 @@ export function clearLine(map, a, b, eye = 64, target = 64, penetration = null) 
         : 1;
     const width = (exit - enter) * penetration.length * fraction;
     if (penetration.layered && width > 0) {
+      if (penetration.energy) {
+        if (
+          penetration.lastExit == null ||
+          enter > penetration.lastExit + 1e-8 ||
+          penetration.lastMetal !== metal[i]
+        ) {
+          penetration.layers++;
+          penetration.used += metal[i] ? 0.45 : 0.18;
+        }
+        penetration.lastExit = exit;
+        penetration.lastMetal = metal[i];
+      }
       penetration.thickness += width;
       penetration.material = metal[i] ? "metal" : (penetration.material ?? "wood");
     }

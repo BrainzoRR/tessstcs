@@ -1,5 +1,5 @@
 import { replayPortals } from "./portals.js";
-import { legacyGeometry, withLegacyGeometry, geometry11, withGeometry11 } from "./geometry.js";
+import { legacyGeometry, withLegacyGeometry, geometry11, withGeometry11, geometry12, withGeometry12 } from "./geometry.js";
 import { resolveRay, checkBlindRay } from "./marksmanship.js";
 import { loadGun } from "./gunplay.js";
 import { buildMovement, canSee, positionAt, step } from "./movement.js";
@@ -9,6 +9,7 @@ import { activeSmoke } from "./lineups.js";
 const cell = (p) =>
   Math.floor(125 * p.y) * 125 + Math.floor(125 * p.x) + (p.under || p.level === "lower" ? 15625 : 0);
 export function auditRound(round, movement = buildMovement(round)) {
+  if (round.geometry12 && !geometry12) return withGeometry12(() => auditRound(round, movement));
   if (round.geometry11 && !geometry11) return withGeometry11(() => auditRound(round, movement));
   if (round.legacyGeometry && !legacyGeometry) return withLegacyGeometry(() => auditRound(round, movement));
   if (!round.orders || round.classic) return [];

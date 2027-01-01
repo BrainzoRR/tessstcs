@@ -1,3 +1,4 @@
+import { habits, assignHold, updateBelief, nerves, deployResponse } from "./tactical.js";
 import { setCrossfire } from "./threats.js";
 import { world, withPortals, blastPortals } from "./portals.js";
 import { equip, trackVelocity, momentum } from "./locomotion.js";
@@ -156,6 +157,7 @@ function battle({
     }
   }
   const actions = [];
+  const claimed = { CT: [], T: [] };
   const guns = droppedArms(map, bots, catalog, refresh, emit, actions);
   for (const b of bots) {
     if (modern?.physical) b.physical = true;
@@ -223,6 +225,10 @@ function battle({
     if (modern) prepareIntent(map, b, modern, actions);
     const sweep = route(map, b.anchor, approach);
     b.watch = walk(sweep, Math.min(sweep.length, 36));
+    if (modern?.enhanced) {
+      b.habits = habits(b, modern);
+      if (b.ct || b.gun.id === "AWP" || b.quiet) assignHold(map, b, claimed[b.side], actions);
+    }
     if (fake && !b.ct && b.lane === fake) b.release = executeAt + 3 + b.rank * 3;
   }
   const zones = [],
@@ -285,6 +291,10 @@ function battle({
     }
   }
   if (modern?.physical) {
+    if (modern.enhanced) {
+      deployResponse(map, defense, cts, actions);
+      deployResponse(map, attack, ts, actions);
+    }
     setCrossfire(map, cts, actions);
     for (const [plan, squad, ct] of [
       [defense, cts, true],
@@ -311,6 +321,27 @@ function battle({
     throws.sort((a, b) => a[0] - b[0]);
   }
   if (modern && !fake) pairEntry(map, ts, carrier, target, executeAt, actions);
+  if (modern?.enhanced && !fake) {
+    const lead = ts.find((b) => b.partner);
+    const support =
+      lead &&
+      ts
+        .filter(
+          (b) =>
+            !b.assigned &&
+            b !== lead &&
+            b !== lead.partner &&
+            b !== carrier &&
+            b.p.roundLoadout.utilityItems.includes("flash"),
+        )
+        .sort((a, b) => b.p.utility - a.p.utility)[0];
+    if (support) {
+      const road = route(map, lead.anchor, lead.hold);
+      const aim = walk(road, Math.min(road.length, 44));
+      throws.push([Math.max(4, lead.release - 1.5), false, "flash", aim, lead.lane, support.id, lead.id]);
+      throws.sort((a, b) => a[0] - b[0]);
+    }
+  }
   let dropped = null;
   const key = (b) => b.team;
   const alive = (b) => b.p.alive;
@@ -339,7 +370,7 @@ function battle({
 
   const airborne = [],
     lastThrow = new Map();
-  function throwAt([, ct, grenade, goal, lane], at) {
+  function throwAt([, ct, grenade, goal, lane, preferred, entry], at) {
     const squad = ct ? cts : ts;
     if (
       ct &&
@@ -361,7 +392,18 @@ function battle({
         !b.gun.reload &&
         b.p.roundLoadout.utilityItems.includes(grenade),
     );
-    const selected = selectThrow(map, pool, ct, grenade, goal, at, lastThrow.get(ct));
+    const selected =
+      (preferred &&
+        selectThrow(
+          map,
+          pool.filter((b) => b.id === preferred),
+          ct,
+          grenade,
+          goal,
+          at,
+          lastThrow.get(ct),
+        )) ||
+      selectThrow(map, pool, ct, grenade, goal, at, lastThrow.get(ct));
     if (!selected) return;
     const { actor, pos, lineup, flight } = selected;
     const smoke = grenade === "smoke",
@@ -379,6 +421,14 @@ function battle({
     actor.busyUntil = at + 1.25;
     actor.gun.next = Math.max(actor.gun.next, at + 0.75);
     const land = at + Math.max(1, Math.round(flight / step)) * step;
+    if (entry) {
+      const lead = squad.find((b) => b.id === entry);
+      if (lead && alive(lead) && lead !== actor && distance(lead.pos, pos) < 92) {
+        lead.release = Math.min(lead.release + 1, land + 0.25);
+        if (lead.partner) lead.partner.release = Math.max(lead.partner.release, lead.release + 0.25);
+        actions.push({ kind: "setFlash", at, id: actor.id, to: entry, aim: pos, end: land });
+      }
+    }
     airborne.push({
       actorId: actor.id,
       ct,
@@ -619,6 +669,12 @@ function battle({
       const { t, ct } = pair;
       if (!alive(t) || !alive(ct)) continue;
       if (pair.a !== t.pos || pair.b !== ct.pos) {
+        // A step to cover closes the previous fixed-position exchange.
+        // Recheck LOS even during withdrawal. The opponent keeps the angle.
+        if (modern?.enhanced && pair.burst && (t.evade || ct.evade)) {
+          pair.trackUntil = at + step;
+          pair.burst = null;
+        }
         pair.a = t.pos;
         pair.b = ct.pos;
         pair.distance = distance(t.pos, ct.pos);
@@ -632,7 +688,7 @@ function battle({
           : t.p.roundLoadout.weaponType === "awp" || ct.p.roundLoadout.weaponType === "awp"
             ? 158
             : 105;
-      if (gap > 40 && (at < t.evade?.until || at < ct.evade?.until)) {
+      if (!modern?.enhanced && gap > 40 && (at < t.evade?.until || at < ct.evade?.until)) {
         pair.burst = null;
         continue;
       }
@@ -694,6 +750,13 @@ function battle({
           }
         }
       }
+    if (modern?.enhanced && Number.isInteger(at)) {
+      for (const b of bots)
+        if (alive(b) && !b.engaged) {
+          if (b.memory.size || b.beliefs?.length) updateBelief(map, b, at, clouds);
+          if (b !== carrier && b !== defusing?.bot && !plantedAt) nerves(b, at);
+        }
+    }
     // A speculative burst aims only at a recent call, never at the hidden
     // player's current location. It spends ammo and can suppress an angle.
     for (const b of bots) {
@@ -836,7 +899,11 @@ function battle({
         pair.last = at;
         for (const actor of [t, ct]) {
           if (actor === passive) continue;
-          const delay = acquisition(actor, actor.ct ? -pair.edge : pair.edge, at, actor.ct ? t : ct);
+          const tracking = at <= pair.trackUntil && !(at < actor.evade?.until) && !(at < actor.blindUntil);
+          const delay = tracking
+            ? 0.075
+            : acquisition(actor, actor.ct ? -pair.edge : pair.edge, at, actor.ct ? t : ct);
+          if (actor.habits && at < actor.evade?.until) actor.gun.next = Math.max(actor.gun.next, at + 0.28);
           if (pair.burst.moving.includes(actor.id))
             actions.push({
               kind: "counterStrafe",
@@ -983,7 +1050,54 @@ function battle({
             b.crouchAfter = at + 3;
             actions.push(b.lift);
           }
-        if (gap > 40 && at - pair.burst.from >= 0.5) {
+        if (modern?.enhanced && gap > 28 && at - pair.burst.from >= step) {
+          for (const [b, rival] of [
+            [t, ct],
+            [ct, t],
+          ]) {
+            if (
+              b === passive ||
+              b === defusing?.bot ||
+              (b === carrier && plantStart) ||
+              b.urgent ||
+              at < b.lift?.end ||
+              at < b.baseFor?.end
+            )
+              continue;
+            const withdrawing = at < b.evade?.until;
+            const afterBurst =
+              (b.gun.last > at - step && (b.gun.reset || b.gun.id === "AWP" || b.gun.miss >= 3)) ||
+              ((b.p.hp < 53 || b.gun.reload || at - pair.burst.from > 1.5) && at - pair.burst.from >= 0.5);
+            if (
+              !withdrawing &&
+              afterBurst &&
+              at >= (b.repeekAt ?? 0) &&
+              random() < 0.14 + 0.52 * b.habits.restraint + (b.p.hp < 48 ? 0.22 : 0)
+            ) {
+              fallBack(map, b, rival, at, "disengage", actions);
+            }
+            if (at < b.evade?.until) {
+              b.stepOut = at;
+              if (!withdrawing && b.p.hp < 68 && at >= (b.askAfter ?? 0)) {
+                const friend = (b.ct ? cts : ts).find(
+                  (o) =>
+                    o !== b &&
+                    alive(o) &&
+                    !o.engaged &&
+                    near(b.pos, o.pos, 58) &&
+                    o.p.roundLoadout.utilityItems.includes("flash"),
+                );
+                if (friend) {
+                  b.askAfter = at + 8;
+                  throws.push([at + 0.5, b.ct, "flash", { ...rival.pos }, b.lane, friend.id]);
+                  throws.sort((a, c) => a[0] - c[0]);
+                  actions.push({ kind: "coverRequest", id: b.id, to: friend.id, at, aim: { ...rival.pos } });
+                }
+              }
+            }
+          }
+        }
+        if (!modern?.enhanced && gap > 40 && at - pair.burst.from >= 0.5) {
           for (const [b, rival] of [
             [t, ct],
             [ct, t],
@@ -1290,7 +1404,7 @@ function battle({
       if (!b.leg) b.stationarySince ??= at;
       else b.stationarySince = at;
       if (
-        b.engaged ||
+        (b.engaged && b.stepOut !== at) ||
         at < b.lift?.end ||
         at < b.baseFor?.end ||
         at < b.freeze ||
@@ -1315,6 +1429,7 @@ function battle({
         !plantedAt &&
         !dropped &&
         b.stage === "deploy" &&
+        !(b.habits && at < b.evade?.until) &&
         !b.leg &&
         b.offset >= b.path.length &&
         at < b.peek &&
@@ -1359,6 +1474,37 @@ function battle({
             : at < b.flashMove?.until
               ? "flashMove"
               : null;
+      if (
+        b.habits &&
+        b.evade &&
+        at >= b.evade.until &&
+        at - b.evade.until < 1 &&
+        b.evade.recheck &&
+        !b.urgent &&
+        !plantedAt &&
+        !saveT &&
+        !save &&
+        !dropped
+      ) {
+        const e = b.evade;
+        e.recheck = false;
+        if (!b.engaged && distance(b.pos, e.goal) < 10 && !canSee(map, b.pos, e.watch, clouds)) {
+          const risk = b.style.risk * (1 - b.habits.composure * 0.5);
+          const repeat = e.kind === "disengage" && random() < risk;
+          const mate = b.lead ?? b.partner;
+          if (repeat || (mate?.p.alive && mate.engaged)) {
+            e.goal = e.previous;
+            e.kind = repeat ? "repeatPeek" : "supportPeek";
+            e.until = at + 0.85;
+            actions.push({ kind: e.kind, id: b.id, at, aim: e.watch });
+            if (repeat) b.missedUntil = at + 0.8;
+          } else if (b.ct && b.stage === e.kind && at < 90) {
+            b.anchor = b.pos;
+            b.watch = e.watch;
+            actions.push({ kind: "offAngle", id: b.id, at, aim: e.watch });
+          }
+        }
+      }
       if (at < b.evade?.until) {
         maneuver(map, b, at, b.evade.kind, b.evade.goal, 0.92, false);
       } else if (at < b.makeRoom?.until) {
@@ -1457,7 +1603,12 @@ function battle({
         }
       } else if (b.ct) {
         // No access to the attack's target, release timer or C4 location here.
-        const rotate = orderedLane(b, at) ?? (b.memory.size || b.rotation ? rotateTo(b, at) : null);
+        const misread =
+          at < b.falseCall?.until &&
+          !Array.from(b.memory.values()).some((f) => f.bomb || f.kind === "visual");
+        const rotate =
+          orderedLane(b, at) ??
+          (misread ? b.falseCall.lane : b.memory.size || b.rotation ? rotateTo(b, at) : null);
         // A lone defender avoids a frontal rush into several confirmed opponents.
         let danger = 0;
         if (!rotate && advantage < 0 && b.memory.size >= 2) {
@@ -1518,7 +1669,7 @@ function battle({
         );
       }
       const before = b.pos;
-      advance(map, b, at, fire, b.ct ? ts : cts, clouds);
+      advance(map, b, at, fire, b.ct ? ts : cts, clouds, b.ct ? cts : ts);
       if (modern) trackVelocity(b, before, at, step);
       if (awareness && before !== b.pos) b.pendingCue = movementNoise(map, b, before, at);
       let known;
@@ -1528,6 +1679,8 @@ function battle({
       if (at < b.shoulder?.end) face(b, b.shoulder.aim ?? b.watch, at);
       else if (at < b.evade?.until) face(b, b.evade.watch, at);
       else if (known && at - known.at < 2.5) face(b, anticipate(map, b, known, at), at);
+      else if (b.beliefs?.length && at - b.beliefs[0].at < 1.25 && b.beliefs[0].value > 0.18 && !b.urgent)
+        face(b, b.beliefs[0].pos, at);
       else if (at < b.checkRear?.until) face(b, b.checkRear.pos, at);
       else if (b.breach && b.stage === "hold" && b.path && b.offset < b.path.length)
         face(b, walk(b.path, b.offset + 36), at);

@@ -152,7 +152,10 @@ export function rotateTo(bot, at) {
       (f.kind === "sound" && bot.p.gameSense > 80 ? 0.7 : 1) * weight * Math.max(0.35, 1 - (at - f.at) / 13);
   }
   // The second defender can shade over early. An anchor requires confirmation.
-  const limit = (bot.lane === "Mid" ? 1 : bot.rank ? 1.9 : 3.2) + (80 - bot.p.gameSense) / 100;
+  const limit =
+    (bot.reserveLane && !Array.from(bot.memory.values()).some((f) => f.bomb) ? 0.65 : 0) +
+    (bot.lane === "Mid" ? 1 : bot.rank ? 1.9 : 3.2) +
+    (80 - bot.p.gameSense) / 100;
   const lane = pressure.A >= pressure.B ? "A" : "B";
   if (pressure[lane] >= limit && pressure[lane] > pressure[bot.lane] + 0.55) {
     bot.rotation = { lane, until: at + (bot.rank ? 7 : 5) };

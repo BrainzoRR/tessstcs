@@ -5,7 +5,7 @@ const norm = (n) =>
     .trim();
 const same = (a, b) => (a?.id && b?.id ? a.id === b.id : norm(a?.name) === norm(b?.name));
 const pairKey = (a, b) => JSON.stringify([norm(a.nickname), norm(b.nickname)].sort());
-export const ENGINE = "12.0.0";
+export const ENGINE = "13.0.0";
 export function prepareSeries(a, b, entries = [], day = "9999-12-31") {
   const recent = entries
     .filter((e) => e.data?.maps?.length && e.includedInStats !== false && e.matchDate <= day)

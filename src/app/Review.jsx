@@ -523,7 +523,7 @@ export function Review({ results, ru }) {
         <b>
           {ru ? "Протокол серии" : "Series record"} · v{record.version}
         </b>
-        {[ENGINE,"11.0.0","10.0.0","9.0.0","8.0.0","7.0.0","6.0.0","5.0.0","4.0.0"].includes(record.version) && (
+        {[ENGINE,"12.0.0","11.0.0","10.0.0","9.0.0","8.0.0","7.0.0","6.0.0","5.0.0","4.0.0"].includes(record.version) && (
           <button disabled={busy} onClick={load}>
             {busy
               ? ru
@@ -562,7 +562,7 @@ export function Review({ results, ru }) {
       {results.maps?.length > 0 && results.maps.every((m) =>
         m.rounds?.every((r) => r.playerRoundStats && r.sides && r.timeline)
       ) && <MatchInsights results={results} ru={ru} />}
-      {![ENGINE,"11.0.0","10.0.0","9.0.0","8.0.0","7.0.0","6.0.0","5.0.0","4.0.0"].includes(record.version) && (
+      {![ENGINE,"12.0.0","11.0.0","10.0.0","9.0.0","8.0.0","7.0.0","6.0.0","5.0.0","4.0.0"].includes(record.version) && (
         <p>{ru ? "Для повтора нужна исходная версия движка" : "Original engine version required"}</p>
       )}
       {error && (

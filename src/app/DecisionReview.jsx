@@ -13,6 +13,18 @@ export function readLabel(read, ru) {
 }
 
 const groups = {
+  proAngle: "angle",
+  splitAngles: "pair",
+  falseRead: "sound",
+  lostFocus: "angle",
+  hesitate: "angle",
+  deepHold: "call",
+  antiPush: "call",
+  setFlash: "pair",
+  supportPeek: "pair",
+  coverRequest: "pair",
+  repeatPeek: "angle",
+  offAngle: "angle",
   portal: "sound",
   holdPair: "pair",
   counterCall: "call",
@@ -58,6 +70,18 @@ const options = {
   angle: ["Углы", "Angles"],
 };
 const labels = {
+  proAngle: ["Держит угол из демо", "Holds an angle from a demo"],
+  splitAngles: ["Делят углы при выходе", "Cover separate angles"],
+  falseRead: ["Ошибается в оценке шума", "Misreads the sound"],
+  lostFocus: ["На миг теряет концентрацию", "Loses focus"],
+  hesitate: ["Медлит перед выходом", "Hesitates before peeking"],
+  deepHold: ["Принимают выход из глубины", "Fall back to absorb the hit"],
+  antiPush: ["Ждут агрессию защиты", "Wait for the CT push"],
+  setFlash: ["Готовит флешку под выход", "Sets up an entry flash"],
+  supportPeek: ["Выходит на размен", "Swings for a trade"],
+  coverRequest: ["Просит прикрыть отход", "Calls for cover"],
+  repeatPeek: ["Повторно выходит на тот же угол", "Repeeks the same angle"],
+  offAngle: ["Меняет позицию после контакта", "Repositions after contact"],
   holdPair: ["Занимают перекрёстные углы", "Set a crossfire"],
   counterCall: ["Повторный контакт в прошлых раундах", "Repeated early contact"],
   duckPeek: ["Выход с приседом", "Crouch peek"],
