@@ -95,11 +95,23 @@ export function acquisition(bot, edge, at, enemy) {
   const yaw = enemy ? Math.atan2(enemy.pos.y - bot.pos.y, enemy.pos.x - bot.pos.x) : 0;
   const turn = enemy && bot.facing ? Math.acos(Math.cos(yaw - bot.facing.yaw)) : 0;
   const pivot = turn / (7 + t.reaction * 0.07);
+  // A prepared swing buys a few milliseconds. A running wide swing still
+  // has to brake, and re-acquiring a different target takes longer.
+  const motor = bot.habits && bot.motor;
+  const speed = motor && motor.at === at ? Math.min(1, Math.hypot(motor.vx, motor.vy) / bot.speed) : 0;
+  const peek = speed > 0.3 && turn < 0.26 && bot.gun.id !== "AWP";
+  const adjustment = bot.habits
+    ? (turn < 0.12 ? -0.025 : Math.min(0.11, turn * 0.044)) +
+      (peek ? -0.035 * bot.habits.tempo : 0) +
+      (at < bot.transferUntil ? Math.min(turn, 0.95) * 0.074 : 0) +
+      (at < bot.missedUntil ? 0.052 : 0)
+    : 0;
   const familiarity = bot.stage === "deploy" ? (bot.practice ?? 0) * 0.006 : 0;
   return Math.max(
     0.11,
     0.39 +
-      pivot -
+      pivot +
+      adjustment -
       (bot.pro && bot.leg && turn < 0.55 && bot.gun.id !== "AWP"
         ? (bot.motor ? 0.085 : 0.06) * t.movement
         : 0) +
@@ -148,7 +160,10 @@ export function shotPattern(bot, target, gap, when) {
   const n = g.chain;
   const factor =
     { AK47: 1.16, M4: 0.86, GALIL: 1.04, FAMAS: 0.96, AUG: 0.8, SG553: 1.03 }[g.id] ?? (smg ? 0.78 : 1);
-  const residual = factor * (1.22 - s.control + (panic ? 0.32 : 0));
+  const residual =
+    factor *
+    (1.22 - s.control + (panic ? 0.32 : 0)) *
+    (bot.habits ? 1 + 0.24 * (1 - bot.habits.composure) + (transfer ? 0.32 : 0) : 1);
   const x = n ? Math.sin(n * 0.86 + factor) * Math.max(0, n - 2) * residual * 0.09 : 0;
   const y = Math.min(8, n) * residual * 0.12;
   const penalty = Math.hypot(x, y) * (0.26 + gap * 0.003) + (transfer ? 0.13 * (1.3 - s.precision) : 0);
@@ -216,6 +231,10 @@ export function hitPart(map, bot, target, gap, skill, when, moving) {
   return part;
 }
 export function stopDelay(bot) {
+  if (bot.habits && bot.motor) {
+    const speed = Math.min(1, Math.hypot(bot.motor.vx, bot.motor.vy) / bot.speed);
+    return 0.045 + speed * (0.085 + 0.1 * (1 - bot.traits.movement)) + (bot.gun.id === "AWP" ? 0.035 : 0);
+  }
   if (bot.motor) return 0.11 + 0.12 * (1 - bot.traits.movement);
   return bot.breach && bot.stage === "hold"
     ? 0.22 - 0.14 * bot.traits.movement
@@ -279,6 +298,11 @@ export function volley({ map, t, ct, burst, at, skills, actions, impact }) {
     const shot = {
       kind: "shot",
       ...(bot.motor && { ray: g.ray }),
+      ...(bot.habits && {
+        moving,
+        settle: Math.round((when - burst.from) * 1000),
+        ...(g.plannedCover && { plannedCover: true }),
+      }),
       ...(bot.physical && { visible: burst.sight[bot.ct ? 1 : 0].visible ?? 5 }),
       ...(pattern && { mode: pattern.mode, recoil: pattern.recoil, transfer: pattern.transfer }),
       id: bot.id,

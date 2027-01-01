@@ -1,3 +1,4 @@
+import { splitAngles, beliefRisk } from "./tactical.js";
 import { riskAt } from "./threats.js";
 import { random } from "./simulationRandom.js";
 import { distance, point, clearLine, walk, route, nearestLane } from "./navigation.js";
@@ -114,6 +115,10 @@ export function checkAngles(map, bot, at, clouds, actions) {
   if (!bot.scan || at >= bot.scan.next) {
     const angles = scanAngles(map, bot, clouds);
     if (bot.physical && angles.length > 1) angles.sort((a, b) => riskAt(bot, b, at) - riskAt(bot, a, at));
+    if (bot.habits) {
+      if (bot.beliefs?.length) angles.sort((a, b) => beliefRisk(bot, b, at) - beliefRisk(bot, a, at));
+      splitAngles(map, bot, angles, at);
+    }
     if (bot.style && angles.length && random() < bot.style.error) {
       angles.shift();
       bot.missedUntil = at + 0.75;

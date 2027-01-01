@@ -8,23 +8,34 @@ export function fallBack(map, b, enemy, at, kind, actions) {
   const yaw = Math.atan2(b.pos.y - enemy.pos.y, b.pos.x - enemy.pos.x);
   let best,
     score = -Infinity;
-  for (const angle of [1.32, -1.32, 0.68, -0.68, 0]) {
-    const to = nearestLane(map, {
-      ...b.pos,
-      x: b.pos.x + Math.cos(yaw + angle) * 0.042,
-      y: b.pos.y + Math.sin(yaw + angle) * 0.042,
-    });
-    if (distance(to, b.pos) < 6 || distance(to, b.pos) > 27) continue;
-    const path = route(map, b.pos, to);
-    if (path.length > 31 || path.nodes.some((p) => p.level !== b.pos.level)) continue;
-    const value = (clearLine(map, to, enemy.pos) ? 0 : 50) + distance(to, enemy.pos) - path.length * 0.35;
-    if (value > score) {
-      best = to;
-      score = value;
+  // A short strafe behind the edge beats running deep into cover.
+  const ranges = b.habits ? [0.018, 0.029, 0.042] : [0.042];
+  for (const radius of ranges)
+    for (const angle of [1.32, -1.32, 0.68, -0.68, 0]) {
+      const to = nearestLane(map, {
+        ...b.pos,
+        x: b.pos.x + Math.cos(yaw + angle) * radius,
+        y: b.pos.y + Math.sin(yaw + angle) * radius,
+      });
+      if (distance(to, b.pos) < 6 || distance(to, b.pos) > 27) continue;
+      const hidden = !clearLine(map, to, enemy.pos);
+      if (b.habits && (!hidden || !clearLine(map, b.pos, to))) continue;
+      const path = route(map, b.pos, to);
+      if (path.length > 31 || path.nodes.some((p) => p.level !== b.pos.level)) continue;
+
+      const value = (hidden ? 50 : 0) + distance(to, enemy.pos) - path.length * (b.habits ? 1.45 : 0.35);
+      if (value > score) {
+        best = to;
+        score = value;
+      }
     }
-  }
   if (!best) return false;
   b.evade = { goal: best, until: at + 1.5, kind, watch: enemy.pos };
+  if (b.habits) {
+    b.evade.previous = { ...b.pos };
+    b.evade.recheck = kind === "disengage" || (kind === "relocate" && b.ct);
+    b.evade.until = at + 1.25 + 0.75 * b.habits.restraint;
+  }
   b.repeekAt = at + 4;
   actions.push({ at, id: b.id, kind, end: b.evade.until });
   return true;

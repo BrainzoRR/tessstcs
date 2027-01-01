@@ -4403,7 +4403,8 @@ function StreamFeed({
   const palette=palettes[match.streamPalette]??palettes.classic;
   const graph=useMemo(()=>buildExpectancySeries(latestRound,activeMap.mapName),[latestRound,activeMap.mapName]);
   const cuts=useMemo(()=>directorPlan(latestRound,plan),[latestRound,plan]);
-  const focus=cuts.find(c=>ms>=c.start && ms<c.end)?.focus;
+  const cut=cuts.find(c=>ms>=c.start && ms<c.end);
+  const focus=cut?.focus;
   const individual=vision?.startsWith("p/");
   const subject=individual && movement?.tracks.find(t=>"p/"+t.id===vision);
   const names=Object.values(latestRound?.startLoadouts??{}).flat();
@@ -4463,7 +4464,7 @@ function StreamFeed({
     : activeAreas.some(e=>e.kind==="smoke") && visibleEvents.at(-1)?.kind==="smoke" ? (ru?"Дым · ":"Smoke · ")+visibleEvents.at(-1).zone
     : state.strategy ?? (plan ? (ru?"Выход со спавна":"Deployment") : (ru?"Закупка":"Freeze time"));
   const assets = RADAR_ASSETS[activeMap.mapName];
-  const level = subjectLevel || (zoom && !vision && !replay && focus ? focus.victimPositionSeed.level : null) || (!vision && replay && assets.lower ? plan.decisive.victimPositionSeed.level : !vision && inCombat && assets.lower ? inCombat.a.level
+  const level = subjectLevel || (zoom && !vision && !replay && cut ? cut.level : null) || (!vision && replay && assets.lower ? plan.decisive.victimPositionSeed.level : !vision && inCombat && assets.lower ? inCombat.a.level
     : bomb && assets.lower ? (bomb === "B" ? "lower" : "upper")
     : displayedMarkers.at(-1)?.level ?? "upper");
   const ninja = winner && latestRound.reason==="defuse" && teams.find(team=>team.side==="T").alive>=2;

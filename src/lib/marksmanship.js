@@ -1,6 +1,6 @@
 import { random } from "./simulationRandom.js";
 import { clearLine, distance, mapLayout } from "./navigation.js";
-import { legacyGeometry } from "./geometry.js";
+import { geometry11, geometry12, legacyGeometry } from "./geometry.js";
 import { obstacle, openPortal } from "./portals.js";
 import { elevation } from "./terrain.js";
 
@@ -52,7 +52,13 @@ export function resolveRay(map, from, to, lateral, z, g, allowCover = true) {
   if (!part) return null;
   const { point, height } = projectRay(map, from, to, lateral, z, gap);
   if (clearLine(map, from, point, 64, height)) return part;
-  if (!allowCover || g.pen < 0.7 || (g.capacity <= 20 && g.id !== "AWP") || !clearLine(map, from, to))
+  const enhanced = !legacyGeometry && !geometry11 && !geometry12;
+  if (
+    !allowCover ||
+    g.pen < 0.7 ||
+    (g.capacity <= 20 && g.id !== "AWP" && !(enhanced && g.id === "DEAGLE")) ||
+    !clearLine(map, from, to)
+  )
     return null;
   const ray = { length: gap, max: g.id === "AWP" ? 8 : 4 * g.pen, used: 0, layered: true, thickness: 0 };
   if (!legacyGeometry) {
@@ -63,13 +69,26 @@ export function resolveRay(map, from, to, lateral, z, g, allowCover = true) {
       scale * (height + elevation(map, point) - 64 - elevation(map, from)),
     );
   }
+  if (enhanced) {
+    // Budget in world units. The DDA charges only the part of each
+    // material actually crossed, including the increased path at an angle.
+    const scale = mapLayout(map).speed / 250;
+    const energy =
+      { AWP: 108, AK47: 58, M4: 52, AUG: 50, SG553: 60, DEAGLE: 37 }[g.id] ?? (isSmg(g) ? 21 : 46);
+    ray.max = energy * scale * Math.exp(-ray.length / scale / 4700);
+    ray.layers = 0;
+    ray.energy = true;
+  }
   if (!clearLine(map, from, point, 64, height, ray) || !ray.used) return null;
   g.throughCover = true;
   g.barrier = {
     material: ray.material,
     thickness: +ray.thickness.toFixed(2),
     ...(ray.spatial && { units: +((ray.thickness * 250) / mapLayout(map).speed).toFixed(1) }),
-    retained: Math.max(0.14, 0.79 - (0.65 * ray.used) / ray.max),
+    ...(enhanced && { layers: ray.layers }),
+    retained: enhanced
+      ? Math.max(0.06, Math.pow(0.86, ray.layers) * (1 - ray.used / ray.max) ** 1.25)
+      : Math.max(0.14, 0.79 - (0.65 * ray.used) / ray.max),
   };
   return part;
 }
@@ -85,6 +104,16 @@ const bound = (n, min, max) => Math.min(max, Math.max(min, n));
 
 // Sample dispersion, not the outcome. Aiming high creates more headshots
 // but also misses over the head and fails to hit tucked shoulders.
+function atRestPenalty(bot, age, contact, pattern) {
+  const residual = Math.max(0, 1 - age / (0.22 + 0.12 * (1 - bot.traits.movement)));
+  const settling = residual * (contact.speed ?? 0) * (bot.gun.id === "AWP" ? 2.4 : 0.85);
+  return (
+    settling +
+    Math.min(1, contact.turn ?? 0) * Math.max(0, 1 - age / 0.48) * 0.55 +
+    (pattern.transfer ? 0.15 : 0) +
+    0.17 * (1 - bot.habits.composure)
+  );
+}
 export function fireRay(map, bot, target, burst, gap, skill, when, moving, pattern) {
   const g = bot.gun,
     s = bot.style;
@@ -94,13 +123,14 @@ export function fireRay(map, bot, target, burst, gap, skill, when, moving, patte
   const contact = burst.sight[bot.ct ? 1 : 0];
   const age = Math.max(0, when - burst.from);
   const depth = (gap * 250) / mapLayout(map).speed;
-  const lag = Math.max(0, 1 - age / 0.42);
+  const lag = Math.max(0, 1 - age / (bot.habits?.settle ?? 0.42));
   const drift = contact.cross * lag * (1.15 - s.precision);
   const residual = contact.error * lag * (1.18 - s.precision);
   const skillScale = bound(1.52 - s.precision * 0.67 - skill * 0.21, 0.48, 1.56);
   const spread =
     (sniper ? 2.3 + depth * 0.003 : 3.3 + depth * (smg ? 0.014 : g.capacity < 21 ? 0.011 : 0.0087)) *
     skillScale *
+    (bot.habits ? 1 + atRestPenalty(bot, age, contact, pattern) : 1) *
     (moving ? (sniper ? 6.2 : smg ? 1.32 : 1.88) : 1) *
     (when < bot.blindUntil ? 11 : 1) *
     (when < bot.panic ? 1.33 : 1) *
@@ -108,9 +138,16 @@ export function fireRay(map, bot, target, burst, gap, skill, when, moving, patte
     (pattern.transfer ? 1.32 : 1);
   const duck = Math.min(0, target.pos.lift ?? 0);
   const kick = depth * 0.012;
+  g.plannedCover = Boolean(contact.drill && g.chain < 2);
   const x = (contact.aim?.[0] ?? 0) + noise() * spread + drift + residual + pattern.recoil[0] * kick;
   const z =
-    (contact.aim && (contact.aim[1] !== 46 || !contact.high) ? contact.aim[1] : contact.high ? 64 : 46) +
+    (g.plannedCover
+      ? 43
+      : contact.aim && (contact.aim[1] !== 46 || !contact.high)
+        ? contact.aim[1]
+        : contact.high
+          ? 64
+          : 46) +
     duck +
     noise() * spread * 1.03 +
     pattern.recoil[1] * kick;
@@ -148,7 +185,22 @@ export function acquireSight(bot, target, at, map) {
   const exposed = bot.physical && map && exposedParts(map, bot.pos, target.pos);
   const aim =
     exposed?.length && exposed.length < 5 ? (exposed.find(([x, z]) => !x && z === 46) ?? exposed[0]) : null;
+  let drill = false;
+  if (bot.habits && exposed?.length && exposed.length <= 2 && !exposed.some(([, h]) => h === 46)) {
+    const test = { ...bot.gun, throughCover: false };
+    if (
+      resolveRay(map, bot.pos, target.pos, 0, 43, test) &&
+      test.throughCover &&
+      test.barrier.retained > 0.32
+    )
+      drill = bot.gun.id === "AWP" || (bot.p.gameSense >= 78 && random() < 0.55);
+  }
   return {
+    ...(bot.habits && {
+      drill,
+      turn: Math.abs(miss),
+      speed: Math.min(1, Math.hypot(bot.motor.vx, bot.motor.vy) / bot.speed),
+    }),
     ...(aim && { aim, visible: exposed.length }),
     high: bot.gun.id !== "AWP" && random() < 0.17 + bot.style.precision * 0.34,
     cross: canonical(cross * 0.12),

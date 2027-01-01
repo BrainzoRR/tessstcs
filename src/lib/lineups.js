@@ -1,3 +1,4 @@
+import { geometry11, geometry12, legacyGeometry } from "./geometry.js";
 import { lob } from "./ballistics.js";
 import { classic } from "./terrain.js";
 import records from "./throws.json" with { type: "json" };
@@ -14,7 +15,11 @@ import Inferno from "./demo-data/Inferno.json" with { type: "json" };
 import Overpass from "./demo-data/Overpass.json" with { type: "json" };
 const additions = { Mirage, Dust, Anubis, Ancient, Nuke, Inferno, Overpass };
 const indexByMap = new Map();
-const currentSnaps = new WeakMap(), classicSnaps = new WeakMap();
+const currentSnaps = new WeakMap(),
+  classicSnaps = new WeakMap();
+const v11Snaps = new WeakMap(),
+  v12Snaps = new WeakMap(),
+  legacySnaps = new WeakMap();
 // Append-only ordering preserves v4 references into the first recording.
 export const demos = records;
 const catalog = new Map();
@@ -51,7 +56,12 @@ export function library(map) {
   return catalog.get(map);
 }
 export function trace(map, e) {
-  if(e.arc)return [e.origin,...e.arc.map(([x,y,z])=>({x:x/5000,y:y/5000,z,level:e.pos.level})),e.pos];
+  if (e.arc)
+    return [
+      e.origin,
+      ...e.arc.map(([x, y, z]) => ({ x: x / 5000, y: y / 5000, z, level: e.pos.level })),
+      e.pos,
+    ];
   const line = library(map)[e.lineup];
   if (!line) return [e.origin, e.pos];
   const points = [e.origin];
@@ -88,7 +98,15 @@ function candidates(map, ct, type, goal) {
 }
 export function selectThrow(map, squad, ct, grenade, goal, at, previous) {
   if (!squad.length) return;
-  const snapped = classic ? classicSnaps : currentSnaps;
+  const snapped = classic
+    ? classicSnaps
+    : legacyGeometry
+      ? legacySnaps
+      : geometry11
+        ? v11Snaps
+        : geometry12
+          ? v12Snaps
+          : currentSnaps;
   const type = grenade === "incendiary" ? "molotov" : grenade;
   let best,
     score = Infinity;
@@ -149,10 +167,10 @@ export function selectThrow(map, squad, ct, grenade, goal, at, previous) {
       break;
     }
   }
-  if(best?.actor.pro){
-    const flight=lob(map,best.actor,best.pos,type,best.flight);
-    if(!flight)return;
-    return {...best,...flight};
+  if (best?.actor.pro) {
+    const flight = lob(map, best.actor, best.pos, type, best.flight);
+    if (!flight) return;
+    return { ...best, ...flight };
   }
   return best;
 }

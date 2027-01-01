@@ -1,6 +1,16 @@
 import masks from "./edges.json" with { type: "json" };
 
 // Synchronous simulation and archive reconstruction have separate graph caches.
+export let geometry12 = false;
+export function withGeometry12(run) {
+  const old = geometry12;
+  geometry12 = true;
+  try {
+    return run();
+  } finally {
+    geometry12 = old;
+  }
+}
 export let geometry11 = false;
 export function withGeometry11(run) {
   const old = geometry11;

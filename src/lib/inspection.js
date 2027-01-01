@@ -1,4 +1,4 @@
-import { geometry11, withGeometry11 } from "./geometry.js";
+import { geometry11, withGeometry11, geometry12, withGeometry12 } from "./geometry.js";
 import { elevation } from "./terrain.js";
 import { distance, mapLayout } from "./navigation.js";
 import { step } from "./movement.js";
@@ -6,6 +6,7 @@ import { replayPortals } from "./portals.js";
 import { exposedParts } from "./marksmanship.js";
 
 export function inspectKill(round, kill) {
+  if (round.geometry12 && !geometry12) return withGeometry12(() => inspectKill(round, kill));
   if (round.geometry11 && !geometry11) return withGeometry11(() => inspectKill(round, kill));
   const a = kill.killerPositionSeed,
     b = kill.victimPositionSeed;

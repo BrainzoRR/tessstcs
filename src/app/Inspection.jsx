@@ -100,6 +100,13 @@ export function KillInspector({ round, ru, jump }) {
               {ru ? "Видимых точек тела" : "Visible body samples"} {visible}/5
             </p>
           )}
+          {shot?.settle != null && (
+            <p>
+              {ru ? "От начала контакта" : "Since contact"} · {shot.settle} {ru ? "мс" : "ms"} ·{" "}
+              {shot.moving ? (ru ? "в движении" : "moving") : ru ? "с места" : "stationary"}
+              {shot.plannedCover && (ru ? " · целился через укрытие" : " · aimed through cover")}
+            </p>
+          )}
           {shot?.source && (
             <p>
               {ru ? "Ориентир" : "Cue"} · {ru ? cues[shot.source] : shot.source}
@@ -108,7 +115,8 @@ export function KillInspector({ round, ru, jump }) {
           {barrier && (
             <p>
               {ru ? (barrier.material === "metal" ? "Металл" : "Дерево") : barrier.material} · {barrier.units}{" "}
-              u · {Math.round(barrier.retained * 100)}% {ru ? "урона сохранено" : "damage retained"}
+              u · {barrier.layers && (ru ? "слоёв " : "layers ") + barrier.layers + " · "}
+              {Math.round(barrier.retained * 100)}% {ru ? "урона сохранено" : "damage retained"}
             </p>
           )}
           {k.grenadeKill && (
