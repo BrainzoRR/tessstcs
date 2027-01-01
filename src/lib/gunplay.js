@@ -151,10 +151,23 @@ export function shotPattern(bot, target, gap, when) {
     s = bot.style;
   const smg = bot.motor ? isSmg(g) : g.interval < 0.1,
     sniper = g.id === "AWP";
-  const single = sniper || g.id === "DEAGLE" || (gap > 89 && s.precision > 0.7 && !smg);
+  const preference = bot.firingStyle;
+  const single =
+    sniper ||
+    g.id === "DEAGLE" ||
+    (gap > (preference === "tap" ? 46 : preference === "spray" ? 115 : 89) && s.precision > 0.7 && !smg);
   const panic = when < bot.panic;
-  const burst = !panic && gap > (smg ? 65 : 41) + s.risk * 18;
-  const limit = single ? 1 : burst ? (gap > 75 ? 3 : 5) : Math.round(7 + 7 * s.risk + (smg ? 4 : 0));
+  const burst =
+    !panic && gap > (smg ? 65 : 41) + s.risk * 18 + (preference === "spray" ? 23 : preference ? -12 : 0);
+  const limit = single
+    ? 1
+    : burst
+      ? preference === "burst"
+        ? 3
+        : gap > 75
+          ? 3
+          : 5
+      : Math.round(7 + 7 * s.risk + (smg ? 4 : 0));
   const mode = single ? "tap" : burst ? "burst" : "spray";
   const transfer = g.chain > 0 && g.previous !== target.id;
   const n = g.chain;
@@ -292,12 +305,13 @@ export function volley({ map, t, ct, burst, at, skills, actions, impact }) {
             ? 1
             : 3;
     if (g.chain >= limit || g.id === "DEAGLE") {
-      g.next += 0.23 + random() * 0.12;
+      g.next += (bot.live && pattern?.mode === "tap" && g.id !== "AWP" ? 0.15 : 0.23) + random() * 0.12;
       if (pattern) g.reset = true;
     }
     const shot = {
       kind: "shot",
       ...(bot.motor && { ray: g.ray }),
+      ...(bot.live && { preference: bot.firingStyle, corner: (bot.ct ? -burst.corner : burst.corner) || 0 }),
       ...(bot.habits && {
         moving,
         settle: Math.round((when - burst.from) * 1000),

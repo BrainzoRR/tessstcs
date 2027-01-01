@@ -151,6 +151,23 @@ export function Observer({ motion, view, frame, level }) {
       }
       if (!fire && !activeSmoke(e, time)) return;
       ctx.save();
+      if (e.cells) {
+        const half = e.cells.length >> 1,
+          unit = (4 * frame.width) / (500 * view.width);
+        ctx.beginPath();
+        for (let row = 0; row < e.cells.length; row++)
+          for (let col = 0; col < e.cells.length; col++) {
+            if (!(e.cells[row] & (1 << col))) continue;
+            if (fire && Math.hypot(col - half, row - half) * 4 > 5 + age * 11) continue;
+            ctx.rect(
+              cx + (col - half - 0.5) * unit,
+              cy + (row - half - 0.5) * unit,
+              unit + 0.35,
+              unit + 0.35,
+            );
+          }
+        ctx.clip();
+      }
       ctx.translate(cx, cy);
       const fade = Math.min(1, (e.until - time) * 1.8);
       ctx.globalAlpha = fade;
@@ -179,6 +196,12 @@ export function Observer({ motion, view, frame, level }) {
         } else {
           circle(px, py, size * (0.43 + 0.07 * pulse), i % 2 ? "#d4e4eea8" : "#839db7ad");
         }
+      }
+      if (e.cells) {
+        ctx.restore();
+        ctx.save();
+        ctx.translate(cx, cy);
+        ctx.globalAlpha = fade;
       }
       ctx.strokeStyle = fire ? "#ffb140" : "#e8f5ff";
       ctx.lineWidth = Math.max(1, r * 0.21);

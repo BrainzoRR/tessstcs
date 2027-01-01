@@ -1,3 +1,4 @@
+import { reaches } from "./footprint.js";
 import { replayPortals } from "./portals.js";
 import { legacyGeometry, withLegacyGeometry, geometry11, withGeometry11, geometry12, withGeometry12 } from "./geometry.js";
 import { resolveRay, checkBlindRay } from "./marksmanship.js";
@@ -54,6 +55,7 @@ export function auditRound(round, movement = buildMovement(round)) {
       if (
         !area ||
         distance(area.pos, victim) > area.radius ||
+        (area.cells && !reaches(area, victim, at)) ||
         !check(at, () => canSee(map, area.pos, victim, []))
       )
         log("blast", a.id, at);
@@ -94,7 +96,7 @@ export function auditRound(round, movement = buildMovement(round)) {
       const gun = loadGun(a.weapon);
       const { x, z } = a.ray;
       const part = check(tick, () =>
-        resolveRay(map, positionAt(from, tick), positionAt(to, tick), x, z, gun),
+        resolveRay(map, positionAt(from, tick), positionAt(to, tick), x, z, gun, true, !!a.preference),
       );
       if (
         !Number.isFinite(x + z) ||

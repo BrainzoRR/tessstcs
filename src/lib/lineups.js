@@ -190,7 +190,9 @@ export function blastFlash(map, event, bots, clouds, at, emit) {
     const dot = Math.cos(yaw - (b.facing?.yaw ?? yaw));
     const friendly = b.ct === event.ct;
     const turn = friendly ? 0.24 : 1;
-    const seconds = (0.25 + 2.55 * Math.max(0, dot)) * Math.max(0.1, 1 - d / 105) * turn;
+    const seconds = b.live
+      ? (0.12 + 2.85 * ((1 + dot) / 2) ** 2.4) * Math.max(0.08, 1 - d / 104)
+      : (0.25 + 2.55 * Math.max(0, dot)) * Math.max(0.1, 1 - d / 105) * turn;
     if (seconds < 0.18 || at + seconds <= (b.blindUntil ?? 0)) continue;
     b.blindUntil = at + seconds;
     b.flasher = friendly ? null : bots.find((o) => o.id === event.actorId)?.p;

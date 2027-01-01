@@ -7,6 +7,9 @@ const modes = { tap: "одиночный", burst: "короткая очеред
 const parts = { head: "Голова", chest: "Корпус", arms: "Рука", legs: "Ноги", blast: "Взрыв" };
 const cues = {
   step: "шаги",
+  crossing: "типичный переход из демо",
+  rival: "повторяющаяся позиция",
+  defuse: "звук разминирования",
   visual: "последний контакт",
   plant: "установка",
   tracer: "выстрел",
@@ -105,6 +108,20 @@ export function KillInspector({ round, ru, jump }) {
               {ru ? "От начала контакта" : "Since contact"} · {shot.settle} {ru ? "мс" : "ms"} ·{" "}
               {shot.moving ? (ru ? "в движении" : "moving") : ru ? "с места" : "stationary"}
               {shot.plannedCover && (ru ? " · целился через укрытие" : " · aimed through cover")}
+            </p>
+          )}
+          {shot?.preference && (
+            <p>
+              {ru ? "Стиль стрелка" : "Shooting style"} · {ru ? modes[shot.preference] : shot.preference}
+              {Math.abs(shot.corner) > 0.12 &&
+                " · " +
+                  (shot.corner > 0
+                    ? ru
+                      ? "угол в пользу стрелка"
+                      : "shooter has angle advantage"
+                    : ru
+                      ? "угол в пользу цели"
+                      : "target has angle advantage")}
             </p>
           )}
           {shot?.source && (

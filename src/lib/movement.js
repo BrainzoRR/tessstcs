@@ -1,3 +1,5 @@
+import { reaches, smokeChord } from "./footprint.js";
+import { bumps, queueStep, sidePath } from "./spacing.js";
 import { obstacle, openPortal } from "./portals.js";
 import { legacyGeometry, withLegacyGeometry, geometry11, withGeometry11, geometry12, withGeometry12 } from "./geometry.js";
 import { stride } from "./locomotion.js";
@@ -36,6 +38,7 @@ export function covered(a, b, smoke, map) {
   if (t + half < 0 || t - half > 1) return false;
   const z = elevation(map, a) + 64 - elevation(map, p);
   const dz = elevation(map, b) - elevation(map, a);
+  if (smoke.cells) return smokeChord(smoke, a, b, Math.max(0, t - half), Math.min(1, t + half), z, dz);
   const enter = z + dz * Math.max(0, t - half),
     exit = z + dz * Math.min(1, t + half);
   return Math.max(enter, exit) >= -4 && Math.min(enter, exit) <= 144;
@@ -159,7 +162,10 @@ export function order(map, b, stage, goal, pace) {
   if (b.stage === stage) return;
   b.stage = stage;
   b.leg = null;
-  b.path = route(map, b.pos, goal);
+  b.path =
+    stage === "clearLanding" && b.makeRoom?.origin === b.pos
+      ? sidePath(b.pos, goal)
+      : route(map, b.pos, goal);
   b.offset = 0;
   b.pace = pace * b.speed;
 }
@@ -219,6 +225,18 @@ export function advance(map, b, at, fire, enemies, clouds = [], allies = []) {
   // At a vertical link the two landings may have identical XY. A change
   // of floor still closes the distance, even when both 2D distances are 0.
   const landing = b.habits && b.pos.level !== pos.level;
+  if (
+    b.live &&
+    (queueStep(map, b, pos, allies, at) ||
+      enemies.some((o) => o.p.alive && bumps(map, b.pos, pos, o.pos, (b.speed * 32) / 250)))
+  ) {
+    if (landing) {
+      const other = enemies.find((o) => o.p.alive && o.pos.level === pos.level && distance(o.pos, pos) < 6);
+      if (other) yieldLanding(map, b, other, at);
+    }
+    hold(b);
+    return;
+  }
   if (landing && allies.some(o => o !== b && o.p.alive && o.pos.level === pos.level &&
       distance(pos, o.pos) < 5 && clearLine(map, pos, o.pos))) {
     hold(b);
@@ -250,6 +268,7 @@ export function advance(map, b, at, fire, enemies, clouds = [], allies = []) {
     if (
       sameGround(map, pos, e.pos) &&
       distance(pos, e.pos) < e.radius &&
+      (!e.cells || reaches(e, pos, at)) &&
       distance(pos, e.pos) <= distance(b.pos, e.pos)
     ) {
       hold(b);
@@ -259,6 +278,7 @@ export function advance(map, b, at, fire, enemies, clouds = [], allies = []) {
   if (!b.leg) {
     b.leg = {
       stage: b.stage,
+      ...(b.path.direct ? { direct: true } : {}),
       from: at,
       until: at,
       start: b.path.nodes[0],
@@ -267,6 +287,10 @@ export function advance(map, b, at, fire, enemies, clouds = [], allies = []) {
       pace,
     };
     b.moves.push(b.leg);
+  }
+  if (b.path.direct && !b.makeRoom.reported) {
+    b.makeRoom.reported = true;
+    b.reports.push({ kind: "giveWay", id: b.id, to: b.makeRoom.by, at, aim: b.makeRoom.goal });
   }
   b.leg.until = at + step;
   b.pos = pos;
@@ -301,7 +325,9 @@ export function buildMovement(round) {
     for (const [slot, p] of round.startLoadouts[team].entries()) {
       const death = round.timeline.find((e) => e.kind === "kill" && e.victimId === p.id)?.elapsed ?? Infinity;
       const legs = (round.orders?.[p.id] ?? []).map((command) => {
-        const path = route(round.mapName, command.start, command.end);
+        const path = command.direct
+          ? sidePath(command.start, command.end)
+          : route(round.mapName, command.start, command.end);
         const duration = command.until - command.from;
         const length = Math.min(path.length - command.offset, command.pace * duration);
         return { ...command, full: path, path: { ...path, length }, duration };

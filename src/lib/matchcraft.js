@@ -92,7 +92,8 @@ export function plantSpot(map, site, carrier, mates) {
 export function counterFlash(map, b, airborne, clouds, at, actions) {
   if (!b.facing || at < b.blindUntil || b.engaged || b.p.gameSense < 60) return false;
   for (const e of airborne) {
-    if (e.grenade !== "flash" || e.land - at !== 0.5 || e.thrownAt >= at || b.ct === e.ct) continue;
+    if (e.grenade !== "flash" || e.land - at !== 0.5 || e.thrownAt >= at || (!b.live && b.ct === e.ct))
+      continue;
     const path = trace(map, e),
       p = path[Math.floor(((path.length - 1) * (at - e.thrownAt)) / (e.land - e.thrownAt))];
     const dx = p.x - b.pos.x,
@@ -103,7 +104,7 @@ export function counterFlash(map, b, airborne, clouds, at, actions) {
       !canSee(map, b.pos, p, clouds)
     )
       continue;
-    if (random() > b.p.gameSense / 135) continue;
+    if (random() > b.p.gameSense / (b.live && b.ct === e.ct ? 100 : 135)) continue;
     b.turnUntil = e.land;
     face(b, { x: b.pos.x - dx, y: b.pos.y - dy }, at);
     actions.push({ id: b.id, kind: "dodgeFlash", at, end: e.land });

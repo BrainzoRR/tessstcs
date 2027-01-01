@@ -13,6 +13,20 @@ export function readLabel(read, ru) {
 }
 
 const groups = {
+  arrival: "angle",
+  giveWay: "pair",
+  cutCall: "sound",
+  countError: "sound",
+  fakePlan: "call",
+  showFake: "pair",
+  fakeGo: "call",
+  rivalRead: "call",
+  counterPair: "pair",
+  abortHit: "call",
+  playClock: "angle",
+  fakeTap: "sound",
+  strafe: "angle",
+  smokeBurst: "angle",
   proAngle: "angle",
   splitAngles: "pair",
   falseRead: "sound",
@@ -70,6 +84,20 @@ const options = {
   angle: ["Углы", "Angles"],
 };
 const labels = {
+  arrival: ["Ориентир по времени из демо", "Arrival benchmark from demos"],
+  giveWay: ["Уступает проход напарнику", "Makes room for a teammate"],
+  cutCall: ["Не успел передать контакт", "Killed before calling the contact"],
+  countError: ["Ошибся в числе соперников", "Miscounted opponents"],
+  fakePlan: ["Двое имитируют выход", "Two-player fake"],
+  showFake: ["Шумит на ложном направлении", "Makes noise on the fake"],
+  fakeGo: ["Начинают основной выход", "Commit to the real hit"],
+  rivalRead: ["Ожидает повторный выход соперника", "Anticipates a repeated peek"],
+  counterPair: ["Поддерживает выход против знакомого пика", "Swings against a repeated peek"],
+  abortHit: ["Отменяет выход и меняет плент", "Cancels the hit and switches sites"],
+  playClock: ["Играет от таймера бомбы", "Plays the bomb timer"],
+  fakeTap: ["Имитирует разминирование", "Fakes the defuse"],
+  strafe: ["Смещается между очередями", "Strafes between bursts"],
+  smokeBurst: ["Даёт очередь через дым", "Fires a burst through smoke"],
   proAngle: ["Держит угол из демо", "Holds an angle from a demo"],
   splitAngles: ["Делят углы при выходе", "Cover separate angles"],
   falseRead: ["Ошибается в оценке шума", "Misreads the sound"],
@@ -163,6 +191,12 @@ export function DecisionReview({ round, ru, at, jump }) {
     if (e.kind === "heard") return [labels[e.cue][lang], labels[e.band][lang], e.lane].join(" · ");
     return [
       labels[e.kind][lang],
+      e.kind === "rivalRead" && players.get(e.target)?.name,
+      e.kind === "countError" && String(e.count),
+      e.kind === "fakeGo" &&
+        (e.confirmed ? (ru ? "по контакту" : "contact confirmed") : ru ? "по времени" : "on schedule"),
+      e.kind === "arrival" &&
+        e.end + (ru ? " с" : "s") + " · " + e.samples + (ru ? " наблюд." : " observations"),
       e.area,
       e.lane,
       (e.to || e.base) && players.get(e.to ?? e.base)?.name,

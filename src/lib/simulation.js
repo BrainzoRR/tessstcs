@@ -1,6 +1,7 @@
 import {assignSpawns, opener, readSniper} from "./matchcraft.js";
 import {standings} from "./vrs.js";
 import { adapt, learn } from "./calling.js";
+import { counterPlayer } from "./matchplay.js";
 import {coachResponse} from "./tactical.js";
 import {legacyGeometry, withLegacyGeometry, geometry11, withGeometry11,geometry12,withGeometry12} from "./geometry.js";
 import { classic } from "./terrain.js";
@@ -1870,7 +1871,7 @@ export function simulateRound(teamAStateInput, teamBStateInput, mapName, economy
   if(!geometry12 && roundContext.version==="12.0.0") return withGeometry12(()=>simulateRound(teamAStateInput,teamBStateInput,mapName,economy,roundContext));
   if(!geometry11 && roundContext.version==="11.0.0")
     return withGeometry11(()=>simulateRound(teamAStateInput,teamBStateInput,mapName,economy,roundContext));
-  if(!geometry12 && !geometry11 && !legacyGeometry && roundContext.version && roundContext.version!==ENGINE)
+  if(!geometry12 && !geometry11 && !legacyGeometry && roundContext.version && roundContext.version!==ENGINE && roundContext.version!=="13.0.0")
     return withLegacyGeometry(()=>simulateRound(teamAStateInput,teamBStateInput,mapName,economy,roundContext));
   if (hasRandomState()) {
     return simulateRoundInternal(teamAStateInput, teamBStateInput, mapName, economy, roundContext);
@@ -1927,10 +1928,19 @@ function simulateRoundInternal(teamAStateInput, teamBStateInput, mapName, econom
   counterPlan(teamStates[ctKey],mapName,defense);
   const awareness = !classic && roundContext.version !== "6.0.0";
   const pro=awareness && !["7.0.0","8.0.0"].includes(roundContext.version);
-  const modern=pro && roundContext.version!=="9.0.0" ? {enhanced:!geometry12&&!geometry11&&!legacyGeometry,physical:!legacyGeometry,round:roundContext.roundNumber??1,pressure,mapIndex:roundContext.mapIndex??0}:null;
+  const enhanced = !geometry12 && !geometry11 && !legacyGeometry;
+  const modern = pro && roundContext.version !== "9.0.0" ? {
+    live: enhanced && roundContext.version !== "13.0.0",
+    enhanced,
+    physical: !legacyGeometry,
+    round: roundContext.roundNumber ?? 1,
+    pressure,
+    mapIndex: roundContext.mapIndex ?? 0,
+  } : null;
   if (awareness) {
     for (const k of [ctKey,tKey]) {
       adapt(teamStates[k],plans[k],roundContext.timeoutCalled===k);
+      if (modern?.live) counterPlayer(teamStates[k].patterns, plans[k]);
       if(modern?.enhanced) coachResponse(teamStates[k],plans[k],roundContext.timeoutCalled===k);
     }
   }
@@ -2351,7 +2361,7 @@ function markMapWinner(map, match, winnerKey) {
 export function stepMatch(matchInput) {
   if(!geometry12 && matchInput.record?.version==="12.0.0") return withGeometry12(()=>stepMatch(matchInput));
   if(!geometry11 && matchInput.record?.version==="11.0.0") return withGeometry11(()=>stepMatch(matchInput));
-  if(!geometry12 && !geometry11 && !legacyGeometry && matchInput.record?.version && matchInput.record.version!==ENGINE)
+  if(!geometry12 && !geometry11 && !legacyGeometry && matchInput.record?.version && matchInput.record.version!==ENGINE && matchInput.record.version!=="13.0.0")
     return withLegacyGeometry(()=>stepMatch(matchInput));
   if (matchInput.status !== "live") return deepClone(matchInput);
   // Old saved live matches acquire a deterministic stream once, without changing

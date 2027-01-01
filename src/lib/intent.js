@@ -1,3 +1,4 @@
+import { clutchCover } from "./matchplay.js";
 import { riskAt } from "./threats.js";
 import { geometry11, legacyGeometry } from "./geometry.js";
 import { random } from "./simulationRandom.js";
@@ -96,7 +97,7 @@ export function prepareIntent(map, b, context, actions) {
       }
     }
   }
-  stageLobby(map, b);
+  if (!context.live) stageLobby(map, b);
   if (b.line) actions.push({ kind: "demoRoute", id: b.id, at: 0, aim: b.anchor });
 }
 
@@ -122,6 +123,8 @@ export function planContest(map, squad, carrier, at, deadline, actions, zones) {
     if (
       !b.p.alive ||
       b === carrier ||
+      b.waitSignal ||
+      (b.fakeMove && at >= b.fakeMove.begin) ||
       b.assigned ||
       b.engaged ||
       b.rotation ||
@@ -163,7 +166,7 @@ export function planContest(map, squad, carrier, at, deadline, actions, zones) {
       if (b.ct && !squad.some((m) => m !== b && m.p.alive && !m.engaged && distance(m.pos, b.pos) < 49))
         continue;
     }
-    if (map === "Nuke" && !b.ct && at < 24 && !b.memory.size) continue;
+    if (map === "Nuke" && !b.ct && at < (b.live ? 12 : 24) && !b.memory.size) continue;
     b.nextContest = at + 5;
     if (
       b.physical &&
@@ -295,6 +298,7 @@ export function clutchMove(map, b, goal, at, remaining, task, actions) {
     return;
   }
   if (b.urgent || at < b.isolate?.until || slack < 9 || b.style.nerve < 0.48) return;
+  if (b.live && clutchCover(map, b, goal, at, remaining, task, actions)) return;
   const facts = [...b.memory.values()].filter(
     (f) => at - f.at < 5 && f.pos.level === b.pos.level && f.kind === "visual",
   );
