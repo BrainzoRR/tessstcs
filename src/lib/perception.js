@@ -17,7 +17,7 @@ export function movementNoise(map, bot, before, at) {
   if (
     at < bot.nextStepSound ||
     (bot.motor ? Math.hypot(bot.motor.vx, bot.motor.vy) : bot.pace) < bot.speed * 0.6 ||
-    distance(before, bot.pos) < bot.speed * 0.12
+    distance(before, bot.pos) < bot.speed * (bot.fine ? bot.dt*.48 : 0.12)
   )
     return;
   bot.nextStepSound = at + 0.5;

@@ -1,3 +1,4 @@
+import { addResult } from "./matchup.js";
 const keys = ["teamA", "teamB"];
 const norm = (n) =>
   String(n ?? "")
@@ -5,12 +6,13 @@ const norm = (n) =>
     .trim();
 const same = (a, b) => (a?.id && b?.id ? a.id === b.id : norm(a?.name) === norm(b?.name));
 const pairKey = (a, b) => JSON.stringify([norm(a.nickname), norm(b.nickname)].sort());
-export const ENGINE = "16.0.0";
+export const ENGINE = "17.0.0";
 export function prepareSeries(a, b, entries = [], day = "9999-12-31") {
   const recent = entries
     .filter((e) => e.data?.maps?.length && e.includedInStats !== false && e.matchDate <= day)
     .sort((x, y) => y.matchDate.localeCompare(x.matchDate) || String(y.date).localeCompare(String(x.date)));
   function report(team, rival) {
+    const broadcast = { results: [], maps: {}, players: {} };
     const experience = new Map();
     let together = 0,
       series = 0,
@@ -37,6 +39,7 @@ export function prepareSeries(a, b, entries = [], day = "9999-12-31") {
             }
         }
       if (own && series < 10) {
+        addResult(broadcast, d, own, team.players);
         const past = Array.isArray(d.players) ? d.players.filter((p) => p?.teamKey === own) : [];
         const shared = team.players.filter((p) =>
           past.some((old) => norm(p.nickname) === norm(old.nickname)),
@@ -101,7 +104,7 @@ export function prepareSeries(a, b, entries = [], day = "9999-12-31") {
     const cohesion = series
       ? (((together / (5 * series)) * continuity) / series - 0.65) * Math.min(1, series / 5)
       : 0;
-    return { pairs, cohesion, series, together, maps, experience: Object.fromEntries(experience) };
+    return { broadcast, pairs, cohesion, series, together, maps, experience: Object.fromEntries(experience) };
   }
   return { teamA: report(a, b), teamB: report(b, a) };
 }

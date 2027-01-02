@@ -1,3 +1,5 @@
+import { sameGround } from "./terrain.js";
+import { clearLine, route } from "./navigation.js";
 import { replaySees, canPickUp, obstruction } from "./roundPhysics.js";
 import { reaches } from "./footprint.js";
 import { replayPortals } from "./portals.js";
@@ -93,8 +95,37 @@ export function auditRound(round, movement = buildMovement(round)) {
       if (!check(at, () => canSee(map, shooter, victim, blind ? [] : smoke(at)))) log("ray", a.id, at);
     }
   }
-  const kits = new Map();
+  const kits = new Map(),
+    weapons = new Map();
   for (const a of round.actions ?? []) {
+    if (round.rules17) {
+      if (a.kind === "drop") weapons.set(a.index, { ...a });
+      if (a.kind === "denyWeapon" && weapons.has(a.index)) weapons.get(a.index).pos = a.pos;
+      if (a.kind === "pickup") {
+        const drop = weapons.get(a.index),
+          actor = byId.get(a.id);
+        const pos = actor && positionAt(actor, a.at);
+        if (
+          !drop ||
+          !pos ||
+          actor.death < a.at ||
+          drop.id !== a.from ||
+          drop.weapon !== a.weapon ||
+          drop.ammo?.[0] !== a.rounds ||
+          drop.ammo?.[1] !== a.remaining ||
+          !check(
+            a.at,
+            () =>
+              distance(pos, drop.pos) <= 7.01 &&
+              sameGround(map, pos, drop.pos) &&
+              clearLine(map, pos, drop.pos) &&
+              route(map, pos, drop.pos).length <= 10.01,
+          )
+        )
+          log("weaponPickup", a.id, a.at);
+        weapons.delete(a.index);
+      }
+    }
     if (a.kind === "kitDrop") kits.set(a.kitId, a.pos);
     if (a.kind === "kitPickup" || a.kind === "recoverC4") {
       const actor = byId.get(a.id);
@@ -118,7 +149,7 @@ export function auditRound(round, movement = buildMovement(round)) {
     if (a.kind !== "shot") continue;
     const from = byId.get(a.id),
       to = byId.get(a.target);
-    const tick = Math.ceil(a.at / step) * step;
+    const tick = a.tick ?? Math.ceil(a.at / step) * step;
     if (round.rules16 && from && to) {
       const pos = positionAt(from, tick),
         target = positionAt(to, tick);
@@ -126,7 +157,15 @@ export function auditRound(round, movement = buildMovement(round)) {
       const mates = tracks
         .filter((t) => t !== from && t.side === from.side && t.death > tick)
         .map((t) => ({ p: { alive: true }, pos: positionAt(t, tick) }));
-      if (obstruction(map, { pos }, target, mates)) log("friendly", a.id, tick);
+      if (
+        obstruction(map, { pos }, target, mates) &&
+        !(
+          round.rules17 &&
+          a.lateStop &&
+          round.actions.some((e) => e.kind === "lateStop" && e.id === a.id && e.at === tick)
+        )
+      )
+        log("friendly", a.id, tick);
     }
     if (
       !from ||
@@ -146,7 +185,7 @@ export function auditRound(round, movement = buildMovement(round)) {
         !Number.isFinite(x + z) ||
         part !== a.part ||
         !!gun.throughCover !== !!a.throughCover ||
-        Boolean(a.damage) !== Boolean(part)
+        Boolean(a.damage || (a.stoppedBy && a.impacts?.some((i) => i.id === a.stoppedBy))) !== Boolean(part)
       )
         log("bulletRay", a.id, tick);
     }

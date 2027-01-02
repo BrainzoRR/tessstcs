@@ -100,7 +100,8 @@ const combat = {
   jumps: 0,
   reloads: 0,
   denied: 0,
-  pickups: 0,
+  pickups: 0, awpPickups:0, firedAfterPickup:0, retained:0, guarded:0,
+  timedEntries:0, ctPositions:0, zooms:0, throughPlayers:0, friendlyBullets:0,
   collaterals: 0,
   feints: 0,
   flashes: 0,
@@ -127,7 +128,7 @@ const contacts = {
   fire: 0,
 };
 for (let i = 0; i < rounds; i++) {
-  const { summary: s } = previous ? withGeometry11(() => simulate(i)) : simulate(i);
+  const { summary: s, teamAState, teamBState } = previous ? withGeometry11(() => simulate(i)) : simulate(i);
   const speed = mapLayout(s.mapName).speed;
   const r = (results[s.mapName] ??= {
     n: 0,
@@ -167,7 +168,7 @@ for (let i = 0; i < rounds; i++) {
     const actors = new Map(tracks.map((t) => [t.id, t]));
     for (const shot of s.actions) {
       if (shot.kind !== "shot" || !shot.damage || !shot.ray || shot.throughCover) continue;
-      const tick = Math.ceil(shot.at / step) * step;
+      const tick = shot.tick ?? Math.ceil(shot.at / step) * step;
       const from = positionAt(actors.get(shot.id), tick);
       const to = positionAt(actors.get(shot.target), tick);
       const { point: p, height } = projectRay(s.mapName, from, to, shot.ray.x, shot.ray.z);
@@ -221,10 +222,20 @@ for (let i = 0; i < rounds; i++) {
     }
   }
   combat.pickups += s.economy.pickups.length;
+  for(const p of s.economy.pickups){
+    combat.awpPickups+=Number(p.weapon==="AWP");
+    const player=[...teamAState.players,...teamBState.players].find(b=>b.id===p.player);
+    const later=s.actions.filter(a=>a.id===p.player && a.at>p.at);
+    const first=later.find(a=>a.kind==="pickup" || (a.kind==="shot" && a.weapon===p.weapon));
+    combat.firedAfterPickup+=Number(first?.kind==="shot");
+    combat.retained+=Number(player.alive && !later.some(a=>a.kind==="pickup") && player.inventory.weaponId===p.weapon);
+  }
+  combat.friendlyBullets+=s.timeline.filter(e=>e.kind==="hazard" && e.cause==="bullet").length;
   combat.feints += s.timeline.filter((e) => e.fakeDefuse).length;
   combat.collaterals += kills.filter((e) => e.collateral).length;
   for (const a of s.actions) {
     const type = {
+      unitHold:"ctPositions", flashTiming:"timedEntries", guardWeapon:"guarded", scopeIn:"zooms",
       disengage: "withdrawals",
       jump: "jumps",
       boost: "boosts",
@@ -238,8 +249,9 @@ for (let i = 0; i < rounds; i++) {
     }
     if (a.kind !== "shot") continue;
     combat.shots++;
+    if(a.impacts?.length)combat.throughPlayers++;
     if (a.damage) combat.hits++;
-    const tick = Math.ceil(a.at / step) * step;
+    const tick = a.tick ?? Math.ceil(a.at / step) * step;
     const pos = (id) =>
       positionAt(
         tracks.find((t) => t.id === id),

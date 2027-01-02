@@ -1,3 +1,4 @@
+import { MatchCard } from "./MatchCard";
 import { world, replayPortals, centerOf } from "../lib/portals.js";
 import { physicalCover, withLegacyGeometry, withGeometry11, withGeometry12 } from "../lib/geometry.js";
 import { sightPair } from "../lib/studio.js";
@@ -224,6 +225,7 @@ export function Observer({ motion, view, frame, level }) {
     const hazards = round.timeline.filter(
       (e) => e.kind === "hazard" && e.victimPositionSeed?.level === level,
     );
+    const loot = (round.actions ?? []).filter((a) => a.kind === "pickup" && a.pos?.level === level);
     const drops = (round.actions ?? []).filter((a) => a.kind === "drop" && a.pos.level === level);
     // Build the two cover paths once per view. A faint rim follows the
     // same cell boundaries used for the shot and the player's route.
@@ -422,7 +424,7 @@ export function Observer({ motion, view, frame, level }) {
       for (const drop of drops) {
         if (drop.at > time || vision) continue;
         const item = round.actions.findLast((a) => a.index === drop.index && a.at <= time);
-        if (!item?.pos || item.pos.level !== level) continue;
+        if (!item?.pos || item.kind === "pickup" || item.pos.level !== level) continue;
         ctx.save();
         ctx.translate(x(item.pos), y(item.pos));
         ctx.fillStyle = "#151f29dd";
@@ -501,7 +503,10 @@ export function Observer({ motion, view, frame, level }) {
         if (!paths.has(shot)) paths.set(shot, shotFrame(round.mapName, changes, byId, shot));
         const path = paths.get(shot);
         if (!path || path.from.level !== level) continue;
-        const { from, tip, clipped } = path;
+        const { from, clipped } = path;
+        const tip =
+          (vision || player) && path.hits ? path.hits.findLast((hit) => ids.has(hit.id))?.point : path.tip;
+        if (!tip) continue;
         const along = (t) => ({ x: from.x + (tip.x - from.x) * t, y: from.y + (tip.y - from.y) * t });
         const head = along(Math.min(1, age / 0.055));
         const tail = along(Math.max(0, (age - 0.055) / 0.24));
@@ -511,7 +516,19 @@ export function Observer({ motion, view, frame, level }) {
         line(tail, head, shot.damage ? "#ffcf60" : "#fac785bb", Math.max(1.6, r * 0.24));
         if (age < 0.08) circle(x(head), y(head), r * 0.31, "#fffde6");
         const t = (age - 0.055) / 0.235;
-        if (t >= 0 && shot.damage) {
+        if (t >= 0 && path.hits) {
+          for (const hit of path.hits) {
+            if ((player || vision) && !ids.has(hit.id)) continue;
+            circle(
+              x(hit.point),
+              y(hit.point),
+              r * (0.65 + t),
+              "#ff7c3911",
+              hit.friendly ? "#ff5050" : hit.part === "head" ? "#fff" : "#ff9d59",
+              2,
+            );
+          }
+        } else if (t >= 0 && shot.damage) {
           circle(x(tip), y(tip), r * (0.65 + t), "#ff7c3911", shot.part === "head" ? "#fff" : "#ff9d59", 2);
         } else if (t >= 0 && clipped) {
           const angle = Math.atan2(from.y - tip.y, from.x - tip.x);
@@ -627,6 +644,19 @@ export function Observer({ motion, view, frame, level }) {
         ctx.textBaseline = "middle";
         ctx.font = "900 " + r * 1.3 + "px Arial";
         ctx.fillText(String(t.number), cx, cy + 0.5);
+        const taken = loot.findLast((a) => a.id === t.id && a.at <= time && time - a.at < 3.5);
+        if (taken) {
+          const label = "↑ " + (taken.weapon === "AK47" ? "AK" : taken.weapon);
+          ctx.save();
+          ctx.font = "800 " + Math.max(10, r * 1.1) + "px Arial";
+          const width = ctx.measureText(label).width + 8;
+          const yy = cy < 4 * r ? cy + 2.6 * r : cy - 2.6 * r;
+          ctx.fillStyle = "#062322";
+          ctx.fillRect(cx - width / 2, yy - r, width, 2 * r);
+          ctx.fillStyle = "#88ffce";
+          ctx.fillText(label, cx, yy);
+          ctx.restore();
+        }
         if (t.id === possession?.id && (!plant || time < plant.elapsed)) {
           ctx.fillStyle = "#ff434a";
           ctx.fillRect(cx + r * 0.45, cy - r * 1.4, r * 0.93, r * 0.84);
@@ -748,6 +778,7 @@ export function BroadcastIntro({ match, round, ru, sides }) {
         </b>
       </div>
     );
+  if (round.rules17) return <MatchCard {...{ match, round, ru, sides }} tacticName={tacticName} />;
   return (
     <div className="cast-intro">
       <small>
