@@ -241,6 +241,7 @@ function battle({
       b.habits = habits(b, modern);
       if (modern.live) {
         b.live = true;
+        b.tournament = modern.tournament;
         b.firingStyle = firingStyle(b);
       }
       if (b.ct || b.gun.id === "AWP" || b.quiet) assignHold(map, b, claimed[b.side], actions);
@@ -463,6 +464,7 @@ function battle({
       thrownAt: at,
       ...(selected.arc && { arc: selected.arc, bounces: selected.bounces, strength: selected.strength }),
       ...(lineup != null ? { lineup, linked: selected.linked } : {}),
+      ...(selected.sample != null && { sample: selected.sample }),
       land,
     });
   }

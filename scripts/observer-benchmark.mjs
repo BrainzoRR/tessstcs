@@ -3,7 +3,7 @@ import { projectRay } from "../src/lib/marksmanship.js";
 import {replayPortals} from "../src/lib/portals.js";
 import { elevation } from "../src/lib/terrain.js";
 import { auditRound } from "../src/lib/audit.js";
-import { activeSmoke, library } from "../src/lib/lineups.js";
+import { activeSmoke, library, tournamentThrows } from "../src/lib/lineups.js";
 import { MAP_POOL, RESERVE_MAPS, ROLES, createMatchFromSetup, simulateRound } from "../src/lib/simulation.js";
 
 // Dependency-free current-engine measurement, not a claimed before/after result.
@@ -203,6 +203,14 @@ for (let i = 0; i < rounds; i++) {
       e.thrownAt >= e.elapsed
     )
       combat.badThrows++;
+    if (e.sample != null) {
+      combat.pro++;
+      combat.tournament = (combat.tournament ?? 0) + 1;
+      const l = tournamentThrows(s.mapName)[e.sample];
+      if (!l || l.ct !== e.ct || l.grenade !== (e.grenade==="incendiary"?"molotov":e.grenade) ||
+          !e.arc?.length || distance(l.start, e.origin) > 26 || distance(l.end, e.pos) > 16)
+        combat.badThrows++;
+    }
     if (e.lineup != null) {
       combat.pro++;
       const l = library(s.mapName)[e.lineup];

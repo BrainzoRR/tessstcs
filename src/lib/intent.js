@@ -1,3 +1,4 @@
+import { tournament } from "./proSamples.js";
 import { clutchCover } from "./matchplay.js";
 import { riskAt } from "./threats.js";
 import { geometry11, legacyGeometry } from "./geometry.js";
@@ -66,7 +67,7 @@ export function prepareIntent(map, b, context, actions) {
   b.knife = distance(b.start, b.anchor) > b.speed * 3.1;
   b.drawAt = clamp(distance(b.start, b.anchor) / b.speed - 1.6, 0.5, 4.25);
   if (b.knife) actions.push({ kind: "knife", id: b.id, at: 0, end: b.drawAt });
-  const profile = profiles[map]?.[b.side];
+  const profile = context.tournament ? tournament[map]?.[b.side] : profiles[map]?.[b.side];
   b.spacing = clamp((profile?.spacing ?? 37) * 0.48, 12, 24);
   b.pause = profile?.pause ?? 0.31;
   b.rotateSpeed = clamp((profile?.rotation ?? 83) / (5 * b.speed) + 0.24, 0.8, 1);
@@ -77,6 +78,25 @@ export function prepareIntent(map, b, context, actions) {
     b.release += 1.75;
   }
   if (profile) {
+    // A Cache entry and the first defender take a common 15-second
+    // position on their own lane. Supports can stay a corner behind them.
+    if (context.tournament && map === "Cache" && !b.waitPush) {
+      if (!b.rank && (b.ct || b.style.risk >= 0.47)) {
+        const rows = profile.lines.filter(([, x, y]) => {
+          const lane = y < 202 ? "A" : y > 310 ? "B" : "Mid";
+          return b.lane === lane && (b.ct ? x >= 135 && x <= 212 : x >= 210 && x <= 269);
+        });
+        let roll = random() * rows.reduce((s, [n]) => s + n, 0);
+        const row = rows.find(([n]) => (roll -= n) < 0);
+        if (row) {
+          const goal = nearestLane(map, point(row.slice(1, 3)));
+          if (route(map, b.start, goal).length < b.speed * 15) b.anchor = goal;
+        }
+      } else if (!b.ct) {
+        const road = route(map, b.anchor, nearestLane(map, point(mapLayout(map)[b.lane][1])));
+        b.anchor = walk(road, Math.min(road.length * 0.4, b.rank ? 35 : 57));
+      }
+    }
     const line = sampleLine(b, profile);
     if (line) {
       const goal = localGoal(map, b.anchor, ...line.slice(1, 4), 40);

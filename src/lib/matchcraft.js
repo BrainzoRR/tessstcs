@@ -1,3 +1,4 @@
+import { tournament } from "./proSamples.js";
 import slots from "./spawns.json" with { type: "json" };
 import { point, mapLayout, nearestLane, route, walk, distance, spawn, clearLine } from "./navigation.js";
 import { sameGround } from "./terrain.js";
@@ -6,12 +7,13 @@ import { face } from "./intel.js";
 import { canSee } from "./movement.js";
 import { trace } from "./lineups.js";
 
-export function pool(map, side) {
+export function pool(map, side, current = false) {
   const result = [];
   const add = (p) => {
     if (result.every((q) => distance(q, p) >= 3.9)) result.push(p);
   };
-  for (const pair of slots[map]?.[side] ?? []) {
+  const samples = current ? tournament[map]?.[side]?.spawns : null;
+  for (const pair of samples ?? slots[map]?.[side] ?? []) {
     const pos = point(pair),
       snapped = nearestLane(map, pos);
     if (distance(pos, snapped) < 12) add(snapped);
@@ -20,10 +22,10 @@ export function pool(map, side) {
   return result;
 }
 
-export function assignSpawns(map, teams) {
+export function assignSpawns(map, teams, current = false) {
   const entries = [];
   for (const { players, side } of Object.values(teams)) {
-    const choices = pool(map, side);
+    const choices = pool(map, side, current);
     for (const p of players)
       entries.push([p.id, choices.splice(Math.floor(random() * choices.length), 1)[0]]);
   }

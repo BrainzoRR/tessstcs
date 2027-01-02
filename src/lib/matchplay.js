@@ -1,13 +1,17 @@
+import { tournament } from "./proSamples.js";
 import arrivals from "./arrivalTimes.json" with { type: "json" };
 import { clearLine, distance, mapLayout, nearestLane, point, route, walk } from "./navigation.js";
 import { sameGround } from "./terrain.js";
 import { random } from "./simulationRandom.js";
 
+const timingRows = (map, side, current) =>
+  (current ? tournament[map]?.[side]?.arrivals : arrivals[map]?.[side]) ?? [];
+
 // First visits to 16px sectors. Use a local quantile, never teleport to a sample.
-export function arrival(map, side, aim, tempo) {
+export function arrival(map, side, aim, tempo, current = false) {
   let best,
     score = Infinity;
-  for (const [x, y, lower, n, early, median, late] of arrivals[map]?.[side] ?? []) {
+  for (const [x, y, lower, n, early, median, late] of timingRows(map, side, current)) {
     if (!!lower !== (aim.level === "lower")) continue;
     const d = Math.hypot(aim.x * 500 - x, aim.y * 500 - y);
     const cost = d + 15 / Math.sqrt(n);
@@ -18,10 +22,49 @@ export function arrival(map, side, aim, tempo) {
   return best;
 }
 
+// Cache has several bends where simply advancing down the shortest path
+// keeps the entry behind cover. Choose an observed opening on this lane.
+// Both ends of past duels are usable, independent of the current CT setup.
+function cachePeek(b, entry) {
+  const choices = [];
+  const map = "Cache";
+  for (const side of ["CT", "T"])
+    for (const [x, y, , u, v, n] of tournament.Cache[side].duels) {
+      const [a, c] =
+        side === "T"
+          ? [
+              [x, y],
+              [u, v],
+            ]
+          : [
+              [u, v],
+              [x, y],
+            ];
+      if (Math.abs(a[1] - entry.y * 500) > 68 || a[0] >= b.anchor.x * 500 - 9 || a[0] < entry.x * 500 + 15)
+        continue;
+      const goal = nearestLane(map, point(a)),
+        aim = nearestLane(map, point(c));
+      const d = distance(goal, b.anchor);
+      if (
+        d > 92 ||
+        distance(point(a), goal) > 6 ||
+        distance(point(c), aim) > 6 ||
+        distance(aim, goal) < 25 ||
+        !sameGround(map, b.anchor, goal) ||
+        !clearLine(map, goal, aim)
+      )
+        continue;
+      const cost = d * 0.35 + distance(aim, entry) * 0.65 - 6 * Math.log2(n);
+      choices.push({ goal, aim, cost });
+    }
+  choices.sort((a, b) => a.cost - b.cost);
+  return choices.slice(0, 5).find(({ goal }) => route(map, b.anchor, goal).length <= 118);
+}
+
 export function approach(map, b, opening, carrier) {
   if (b.assigned || b.waitPush || b.scoped || b.reserveLane || b === carrier) return;
   const road = route(map, b.start, b.anchor);
-  const slot = arrival(map, b.side, b.anchor, b.habits.tempo);
+  const slot = arrival(map, b.side, b.anchor, b.habits.tempo, b.tournament);
   if (slot) {
     const eta = road.length / (b.speed * 0.83);
     b.paceIn = Math.max(0.78, Math.min(0.99, (eta * 0.9) / Math.max(1, Math.min(eta + 1.5, slot.seconds))));
@@ -33,13 +76,18 @@ export function approach(map, b, opening, carrier) {
   const entry = nearestLane(map, point(mapLayout(map)[b.lane][1]));
   const path = route(map, b.anchor, entry);
   const reach = map === "Nuke" ? (b.lane === "Mid" ? 115 : 85) : 49;
-  const goal = walk(path, Math.min(path.length, reach));
-  const window = arrival(map, "T", goal, b.habits.tempo);
-  if (!window && map !== "Cache") return;
+  const duel = b.tournament && map === "Cache" ? cachePeek(b, entry) : undefined;
+  const goal = duel?.goal ?? walk(path, Math.min(path.length, reach));
+  const window = arrival(map, "T", goal, b.habits.tempo, b.tournament);
+  if (!window && (b.tournament || map !== "Cache")) return;
   const eta = route(map, b.anchor, goal).length / (b.speed * 0.83);
   const time = 0.54 * opening + 0.46 * (window?.seconds ?? opening);
   const begin = Math.max(7, Math.min(opening - 1, time - eta));
   if (begin + 2 >= b.release || (!sameGround(map, b.anchor, goal) && map !== "Nuke")) return;
+  if (duel) {
+    b.watch = duel.aim;
+    b.reports.push({ id: b.id, kind: "planPeek", at: 0, end: begin, aim: duel.aim, pos: goal });
+  }
   b.peek = begin;
   b.probe = goal;
   b.probeUntil = Math.min(b.release, Math.max(opening + 3, begin + eta + 2));
@@ -278,7 +326,7 @@ export function speculativeAim(map, b, clouds, at, site) {
       Math.cos(b.facing.yaw - Math.atan2(c.pos.y - b.pos.y, c.pos.x - b.pos.x)) > 0.75,
   );
   if (!cloud) return;
-  for (const [x, y, lower, n, early, , late] of arrivals[map]?.[side] ?? []) {
+  for (const [x, y, lower, n, early, , late] of timingRows(map, side, b.tournament)) {
     if (Boolean(lower) !== (cloud.pos.level === "lower") || at < early - 3 || at > late + 10 || n < 8)
       continue;
     if (Math.hypot(x - cloud.pos.x * 500, y - cloud.pos.y * 500) > 18) continue;
