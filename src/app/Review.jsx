@@ -1,3 +1,4 @@
+import matches from "../lib/tournament/matches.json";
 import {KillInspector,DemoComparison} from "./Inspection";
 import {highlights,studio,reelMs,clipMs,clipTime} from "../lib/studio.js";
 import {playCrowd} from "../lib/arena.js";
@@ -6,7 +7,8 @@ import { DecisionReview } from "./DecisionReview";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Observer } from "./Observer";
 import { prepareSeries, ENGINE } from "../lib/preparation.js";
-import { demos, library, trace } from "../lib/lineups.js";
+import { tournament, tournamentSource } from "../lib/proSamples.js";
+import { demos, library, trace, tournamentThrows } from "../lib/lineups.js";
 import { RADAR_ASSETS } from "../lib/radarData.js";
 import { buildMovement } from "../lib/movement.js";
 import { bestRound, performance as metrics, labValues, reference } from "../lib/review.js";
@@ -136,9 +138,13 @@ export function Lab({ teams, ru }) {
     [second, setSecond] = useState(1);
   const work = useRef(null);
   useEffect(() => () => work.current?.terminate(), []);
-  const lines = library(map).filter((a) => a.grenade === grenade);
+  const [archive, setArchive] = useState(false);
+  const old = library(map).filter((a) => a.grenade === grenade);
+  const recorded = archive && old.length > 0;
+  const lines = recorded ? old : tournamentThrows(map).filter((a) => a.grenade === grenade);
   const l = lines[index] ?? lines[0],
     source = l?.source ?? demos[map]?.source;
+  const matchInfo = !recorded && l ? matches[l.match] : null;
   function stop() {
     work.current?.terminate();
     setBusy(false);
@@ -224,6 +230,15 @@ export function Lab({ teams, ru }) {
           </button>
         ))}
       </header>
+      <header>
+        <button aria-pressed={!recorded} onClick={() => {setArchive(false); select(0);}}>
+          {ru ? "Турниры 2026" : "2026 events"}
+        </button>
+        {old.length > 0 && <button aria-pressed={recorded} onClick={() => {setArchive(true); select(0);}}>
+          {ru ? "Траектории из демо" : "Demo paths"}
+        </button>}
+        {!recorded && <span>{tournament[map].maps} {ru ? "карт" : "maps"} · {tournament[map].rounds} {ru ? "раундов" : "rounds"}</span>}
+      </header>
       {l ? (
         <div className="grid items-center gap-4 md:grid-cols-2">
           <svg viewBox="0 0 500 500" className="w-full bg-[#091421]">
@@ -233,7 +248,7 @@ export function Lab({ teams, ru }) {
               stroke="#7eeaff"
               strokeWidth="3"
               strokeDasharray="5 3"
-              points={trace(map, { lineup: l.index, origin: l.start, pos: l.end })
+              points={(recorded ? trace(map, { lineup: l.index, origin: l.start, pos: l.end }) : [l.start, l.end])
                 .map((p) => [p.x * 500, p.y * 500].join(","))
                 .join(" ")}
             />
@@ -249,19 +264,22 @@ export function Lab({ teams, ru }) {
           </svg>
           <article>
             <b>
-              {source
+              {!recorded ? (matchInfo?.slice(0,2).join(" vs ").replaceAll("-", " ").toUpperCase() || "HLTV") : source
                 .split("/")
                 .at(-1)
                 .replace(/-m\d-.*/, "").replace("-vs-"," vs ").replaceAll("-"," ")
                 .toUpperCase()}
             </b>
+            {!recorded && <p>{matchInfo?.[2]} · HLTV #{l.match}</p>}
             <p>
               {l.ct ? "CT" : "T"} · {ru?(l.start.level==="lower"?"нижний":"верхний"):l.start.level} · {ru ? "Раунд" : "Round"} {l.round} · {l.time}s
             </p>
             <p>
-              {l.flight}s · tick {l.tick}
+              {recorded ? <>{l.flight}s · tick {l.tick}</> :
+                <>{ru ? "Похожих бросков" : "Similar throws"} · {l.count}</>}
             </p>
             <input
+              aria-label={ru ? "Номер броска" : "Throw number"}
               type="range"
               min="0"
               max={lines.length - 1}
@@ -275,12 +293,13 @@ export function Lab({ teams, ru }) {
               </b>
               <button onClick={() => select((index + 1) % lines.length)}>→</button>
             </header>
+            {!recorded && <p>{ru ? "Пунктир соединяет место броска и точку срабатывания. В матче движок рассчитывает полёт и отскоки." : "The dashed line connects release and detonation. The simulation computes flight and bounces."}</p>}
             <a
-              href={"https://huggingface.co/datasets/skkwowee/chimera-cs2/blob/94405b3cb7107293555141bce9b02a3f7b988809/" + source}
+              href={!recorded ? tournamentSource : "https://huggingface.co/datasets/skkwowee/chimera-cs2/blob/94405b3cb7107293555141bce9b02a3f7b988809/" + source}
               target="_blank"
               rel="noreferrer"
             >
-              {ru ? "Источник демо" : "Demo source"}
+              {!recorded ? (ru ? "Источник данных" : "Data source") : (ru ? "Источник демо" : "Demo source")}
             </a>
           </article>
         </div>
@@ -523,7 +542,7 @@ export function Review({ results, ru }) {
         <b>
           {ru ? "Протокол серии" : "Series record"} · v{record.version}
         </b>
-        {[ENGINE,"12.0.0","11.0.0","10.0.0","9.0.0","8.0.0","7.0.0","6.0.0","5.0.0","4.0.0"].includes(record.version) && (
+        {[ENGINE,"14.0.0","13.0.0","12.0.0","11.0.0","10.0.0","9.0.0","8.0.0","7.0.0","6.0.0","5.0.0","4.0.0"].includes(record.version) && (
           <button disabled={busy} onClick={load}>
             {busy
               ? ru
@@ -562,7 +581,7 @@ export function Review({ results, ru }) {
       {results.maps?.length > 0 && results.maps.every((m) =>
         m.rounds?.every((r) => r.playerRoundStats && r.sides && r.timeline)
       ) && <MatchInsights results={results} ru={ru} />}
-      {![ENGINE,"12.0.0","11.0.0","10.0.0","9.0.0","8.0.0","7.0.0","6.0.0","5.0.0","4.0.0"].includes(record.version) && (
+      {![ENGINE,"14.0.0","13.0.0","12.0.0","11.0.0","10.0.0","9.0.0","8.0.0","7.0.0","6.0.0","5.0.0","4.0.0"].includes(record.version) && (
         <p>{ru ? "Для повтора нужна исходная версия движка" : "Original engine version required"}</p>
       )}
       {error && (

@@ -4537,7 +4537,7 @@ function StreamFeed({
                 const smoke=e.kind==="smoke",instant=e.grenade==="flash"?"FLASH":e.grenade==="he"?"HE":null;
                 return <span key={e.id} data-kind={instant??(smoke?"smoke":"fire")}>
                   {instant?"✦":smoke?<Cloud size={15}/>:<Flame size={15}/>}
-                  <span>{instant??(smoke ? (ru?"Дым":"Smoke") : (ru?"Огонь":"Fire"))}{e.lineup!=null?" · PRO":""}</span>
+                  <span>{instant??(smoke ? (ru?"Дым":"Smoke") : (ru?"Огонь":"Fire"))}{e.lineup!=null?" · PRO":e.sample!=null?" · PRO 26":""}</span>
                   <b>{e.site}</b><time>{Math.ceil(e.until-elapsed)}{ru?"с":"s"}</time>
                 </span>;
               })}

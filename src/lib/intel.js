@@ -24,6 +24,26 @@ export function inform(observer, squad, report, at) {
       velocity: leader && precision > 0.78 ? fact.velocity : undefined,
     };
   }
+  // A report takes time to say. Death can interrupt speech but cannot
+  // retract a call that has already gone out over the radio.
+  let token;
+  if (observer.live && report.kind === "visual") {
+    const seen = [...observer.memory.values()].filter(
+      (f) => f.kind === "visual" && f.lane === report.lane && at - f.at <= 1.5,
+    ).length;
+    const error = seen > 1 && random() < observer.style.error * 1.6 ? (random() < 0.65 ? -1 : 1) : 0;
+    shared = { ...shared, estimate: Math.min(5, seen + error) };
+    token = { due: at + (observer.engaged || observer.p.gameSense < 75 ? 0.5 : 0.25), fact };
+    (observer.speaking ??= []).push(token);
+    if (error)
+      observer.reports.push({
+        kind: "countError",
+        at,
+        id: observer.id,
+        lane: report.lane,
+        count: shared.estimate,
+      });
+  }
   for (const mate of squad) {
     if (mate === observer || !mate.p.alive) continue;
     const delay = 0.35 + (200 - observer.p.gameSense - mate.p.gameSense) / 95;
@@ -31,7 +51,10 @@ export function inform(observer, squad, report, at) {
       ? (leader ? 0 : 0.38) + (observer.engaged ? 0.18 : 0) + Math.min(0.48, mate.radio.length * 0.075)
       : 0;
     const late = mate.motor && random() < mate.style.error ? 0.65 : 0;
-    const due = at + late + extra + delay * (1 - (observer.bonds?.[mate.id] ?? 0) * 0.25);
+    const due = Math.max(
+      token?.due ?? 0,
+      at + late + extra + delay * (1 - (observer.bonds?.[mate.id] ?? 0) * 0.25),
+    );
     // Faster callers may overtake older radio messages.
     const index = mate.radio.findIndex((message) => message.due > due);
     let message = shared;
@@ -48,13 +71,32 @@ export function inform(observer, squad, report, at) {
         },
       };
     }
-    mate.radio.splice(index < 0 ? mate.radio.length : index, 0, { fact: message, due });
+    mate.radio.splice(index < 0 ? mate.radio.length : index, 0, {
+      fact: message,
+      due,
+      ...(token && { token }),
+    });
   }
 }
 
+export function transmit(map, observer, at) {
+  if (!observer.speaking?.length) return;
+  observer.speaking = observer.speaking.filter((token) => {
+    if (!observer.p.alive) {
+      token.cancelled = true;
+      observer.reports.push({ kind: "cutCall", id: observer.id, at, lane: token.fact.lane });
+      return false;
+    }
+    if (at < token.due) return true;
+    const f = token.fact;
+    sighting(map, observer, f.lane, { id: f.key, pos: f.pos, gun: { id: f.weapon } }, f.at);
+    return false;
+  });
+}
 export function recall(bot, at) {
   while (bot.radio.length && bot.radio[0].due <= at) {
-    const { fact } = bot.radio.shift();
+    const { fact, token } = bot.radio.shift();
+    if (token?.cancelled) continue;
     const old = bot.memory.get(fact.key);
     if ((bot.cleared?.get(fact.key) ?? -1) < fact.at && (!old || old.at < fact.at)) {
       remember(bot, fact);
@@ -105,7 +147,7 @@ export function observe(map, bot, enemy, side, at, visual, bomb) {
     if (prior?.kind === "visual" && at - prior.at < 3) return;
   }
   const lane = sector(map, enemy.pos);
-  if (visual) sighting(map, bot, lane, enemy, at);
+  if (visual && !bot.live) sighting(map, bot, lane, enemy, at);
   const age = at - prior?.at;
   let velocity;
   if (
@@ -124,6 +166,7 @@ export function observe(map, bot, enemy, side, at, visual, bomb) {
     side,
     {
       key: enemy.id,
+      ...(bot.live && visual && { weapon: enemy.gun.id }),
       lane,
       kind: visual ? "visual" : "sound",
       velocity,
@@ -136,6 +179,7 @@ export function observe(map, bot, enemy, side, at, visual, bomb) {
 
 export function rotateTo(bot, at) {
   const pressure = { A: 0, B: 0, Mid: 0 };
+  const estimates = bot.live ? new Map() : null;
   for (const f of bot.memory.values()) {
     if (bot.distrust === f.lane && f.kind !== "visual") continue;
     const weight =
@@ -148,9 +192,12 @@ export function rotateTo(bot, at) {
             : f.kind === "grenade"
               ? 1.15
               : 0.7;
+    if (estimates && f.estimate && at - f.at <= 2) estimates.set(f.lane, f.estimate);
     pressure[f.lane] +=
       (f.kind === "sound" && bot.p.gameSense > 80 ? 0.7 : 1) * weight * Math.max(0.35, 1 - (at - f.at) / 13);
   }
+  if (estimates)
+    for (const [lane, count] of estimates) pressure[lane] = 0.62 * pressure[lane] + 0.38 * count * 1.65;
   // The second defender can shade over early. An anchor requires confirmation.
   const limit =
     (bot.reserveLane && !Array.from(bot.memory.values()).some((f) => f.bomb) ? 0.65 : 0) +

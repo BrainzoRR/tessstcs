@@ -11,6 +11,15 @@ export function sighting(map, bot, lane, enemy, at) {
   const notes = bot.notes;
   if (!notes) return;
   notes.contacts[lane].add(enemy.id);
+  if (bot.live && at < 42 && (!notes.duelist || (enemy.gun.id === "AWP" && !notes.duelist.awp))) {
+    notes.duelist = {
+      id: enemy.id,
+      lane,
+      at: Math.round(at),
+      awp: enemy.gun.id === "AWP",
+      pos: { ...enemy.pos },
+    };
+  }
   if (bot.pro && at <= 48 && enemy.gun.id === "AWP")
     notes.sniper ??= {
       lane,
@@ -58,6 +67,7 @@ export function learn(state, notes, planted, ownSite, won) {
         push: lane ?? null,
         denied: !won && !planted && notes.contacts[ownSite].size >= 1 ? ownSite : null,
       };
+  if (notes.duelist) sample.duelist = notes.duelist;
   if (notes.first) sample.first = notes.first;
   if (notes.sniper) sample.sniper = notes.sniper;
   state.patterns = [...(state.patterns ?? []), sample].slice(-5);

@@ -24,16 +24,39 @@ export function projectRay(map, from, to, lateral, z, gap = distance(from, to)) 
   return { point, height };
 }
 
+// Sub-pixel faces measured across horizontal slices of the local visibility
+// meshes. A bounded plane keeps the opening above and below each edge clear.
+// X/Y are radar pixels, Z is absolute height. Return segment fraction or 1.
+export function thinCover(map, from, to, startZ, endZ) {
+  if (map !== "Nuke" && map !== "Cache") return 1;
+  const rail = map === "Nuke";
+  const bottom = rail ? -380 : 43, top = rail ? -375 : 51;
+  if (Math.max(startZ, endZ) < bottom || Math.min(startZ, endZ) > top) return 1;
+  const x = from.x * 500, dx = (to.x - from.x) * 500;
+  const y = from.y * 500, dy = (to.y - from.y) * 500;
+  const dz = endZ - startZ;
+  // y = origin + slopeX * (x - baseX) + slopeZ * (z - baseZ)
+  const slopeX = rail ? 0 : -0.487, slopeZ = rail ? -0.025 : 0.187;
+  const origin = rail ? 179.45 : 375.002;
+  const t = (origin + slopeX * (x - 169) + slopeZ * (startZ - (rail ? -379 : 47)) - y) /
+    (dy - slopeX * dx - slopeZ * dz);
+  if (!(t > 0 && t < 1)) return 1;
+  const u = x + dx * t, z = startZ + dz * t;
+  if (z < bottom || z > top) return 1;
+  return (rail ? u >= 284 && u <= 293.4 : u >= 167.8 && u <= 169.15) ? t : 1;
+}
+
 // Clip misses on the same 3D segment as combat. Recompute target-relative
 // Z after shortening, even when a sample crosses a stair or a bridge.
 export function tracerEnd(map, from, to, shot) {
   if (from.level !== to.level) return from;
   const { point, height } = projectRay(map, from, to, shot?.ray?.x ?? 0, shot?.ray?.z ?? 64);
-  if (shot?.throughCover || clearLine(map, from, point, 64, height)) return point;
   const eye = elevation(map, from) + 64,
     dz = elevation(map, point) + height - eye;
+  const stop = shot?.preference ? thinCover(map, from, point, eye, eye + dz) : 1;
+  if (shot?.throughCover || (stop === 1 && clearLine(map, from, point, 64, height))) return point;
   let lo = 0,
-    hi = 1,
+    hi = stop,
     tip = from;
   for (let n = 0; n < 12; n++) {
     const t = (lo + hi) / 2;
@@ -45,12 +68,14 @@ export function tracerEnd(map, from, to, shot) {
   }
   return tip;
 }
-export function resolveRay(map, from, to, lateral, z, g, allowCover = true) {
+export function resolveRay(map, from, to, lateral, z, g, allowCover = true, fine = false) {
   const gap = distance(from, to);
   if (gap < 0.01 || from.level !== to.level) return null;
   const part = bodyPart(lateral, z, Math.min(0, to.lift ?? 0));
   if (!part) return null;
   const { point, height } = projectRay(map, from, to, lateral, z, gap);
+  if (fine && thinCover(map, from, point, elevation(map, from) + 64, elevation(map, point) + height) < 1)
+    return null;
   if (clearLine(map, from, point, 64, height)) return part;
   const enhanced = !legacyGeometry && !geometry11 && !geometry12;
   if (
@@ -156,7 +181,7 @@ export function fireRay(map, bot, target, burst, gap, skill, when, moving, patte
     const pane = obstacle(map, bot.pos, target.pos, true);
     if (pane?.[1] === "glass") openPortal(pane, bot.id, when, bot.reports, "shot");
   }
-  return resolveRay(map, bot.pos, target.pos, g.ray.x, g.ray.z, g);
+  return resolveRay(map, bot.pos, target.pos, g.ray.x, g.ray.z, g, true, bot.live);
 }
 
 // Project the target silhouette onto the actual firing plane. A visible

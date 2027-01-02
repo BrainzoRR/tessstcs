@@ -1,3 +1,4 @@
+import { tournament } from "./proSamples.js";
 import holds from "./holdAngles.json" with { type: "json" };
 import { distance, route, point, nearestLane, walk, clearLine, mapLayout } from "./navigation.js";
 import { random } from "./simulationRandom.js";
@@ -28,25 +29,35 @@ export function habits(b, context) {
 export function assignHold(map, b, claimed, actions) {
   if (b.assigned || b.waitPush || b.scoped || b.anchor.under) return;
   const candidates = [];
-  for (const [x, y, lower, u, v, n, awp] of holds[map]?.[b.side] ?? []) {
+  const historical = holds[map]?.[b.side] ?? [];
+  const duels = b.tournament ? (tournament[map]?.[b.side]?.duels ?? []) : [];
+  const rows = duels.length ? historical.concat(duels) : historical;
+  for (let i = 0; i < rows.length; i++) {
+    const [x, y, lower, u, v, n, awp] = rows[i];
+    const sampled = i >= historical.length;
     if (Boolean(lower) !== (b.anchor.level === "lower")) continue;
-    const pos = point([x, y], b.anchor.level),
-      d = distance(pos, b.anchor);
+    if (sampled && Math.hypot(x - b.anchor.x * 500, y - b.anchor.y * 500) > 42) continue;
+    const raw = point([x, y], b.anchor.level);
+    const pos = sampled ? nearestLane(map, raw) : raw;
+    if (sampled && distance(raw, pos) > 6) continue;
+    const d = distance(pos, b.anchor);
     if (d > 36 || claimed.some((q) => q.level === pos.level && distance(q, pos) < 10)) continue;
-    const aim = point([u, v], pos.level);
+    const target = point([u, v], pos.level);
+    const aim = sampled ? nearestLane(map, target) : target;
+    if (sampled && (distance(target, aim) > 6 || distance(pos, aim) < 10)) continue;
     const fit = 1 - Math.min(1, Math.abs(distance(pos, aim) - b.habits.reach) / 100);
     const score =
       fit + Math.log2(1 + n) * 0.25 + (b.gun.id === "AWP" ? awp / n : 0) - d / 28 + random() * 0.42;
-    candidates.push({ pos, aim, score, awp: awp > 0 });
+    candidates.push({ pos, aim, score, awp: awp > 0, sampled });
   }
   candidates.sort((a, b) => b.score - a.score);
-  for (const { pos, aim, awp } of candidates.slice(0, 5)) {
+  for (const { pos, aim, awp, sampled } of candidates.slice(0, 5)) {
     if (!sameGround(map, b.anchor, pos) || !clearLine(map, pos, aim) || route(map, b.anchor, pos).length > 39)
       continue;
     claimed.push(pos);
     b.anchor = pos;
     b.watch = aim;
-    actions.push({ id: b.id, kind: "proAngle", at: 0, aim, pos, awp });
+    actions.push({ id: b.id, kind: sampled ? "duelAngle" : "proAngle", at: 0, aim, pos, awp });
     return;
   }
 }

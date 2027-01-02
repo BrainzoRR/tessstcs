@@ -68,7 +68,7 @@ export function measure(row, r) {
   const kills = r.timeline.filter((e) => e.kind === "kill");
   if (kills.length) row.opening.push(kills[0].elapsed);
   for (const e of r.timeline) {
-    if (e.lineup != null) row.pro++;
+    if (e.lineup != null || e.sample != null) row.pro++;
     if (e.grenade === "flash") row.flash++;
     if (e.kind === "smoke") row.smoke++;
     if (["molotov", "incendiary"].includes(e.grenade)) row.fire++;

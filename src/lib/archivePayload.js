@@ -3,7 +3,7 @@
 // live playback needs the player movement plans, burst traces and bomb path.
 function slimEvent(event) {
   if (!event || typeof event !== "object") return event;
-  const { snapshot, arc, ...rest } = event;
+  const { snapshot, arc, cells, ...rest } = event;
   return rest;
 }
 

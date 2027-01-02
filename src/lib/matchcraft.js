@@ -1,3 +1,4 @@
+import { tournament } from "./proSamples.js";
 import slots from "./spawns.json" with { type: "json" };
 import { point, mapLayout, nearestLane, route, walk, distance, spawn, clearLine } from "./navigation.js";
 import { sameGround } from "./terrain.js";
@@ -6,12 +7,13 @@ import { face } from "./intel.js";
 import { canSee } from "./movement.js";
 import { trace } from "./lineups.js";
 
-export function pool(map, side) {
+export function pool(map, side, current = false) {
   const result = [];
   const add = (p) => {
     if (result.every((q) => distance(q, p) >= 3.9)) result.push(p);
   };
-  for (const pair of slots[map]?.[side] ?? []) {
+  const samples = current ? tournament[map]?.[side]?.spawns : null;
+  for (const pair of samples ?? slots[map]?.[side] ?? []) {
     const pos = point(pair),
       snapped = nearestLane(map, pos);
     if (distance(pos, snapped) < 12) add(snapped);
@@ -20,10 +22,10 @@ export function pool(map, side) {
   return result;
 }
 
-export function assignSpawns(map, teams) {
+export function assignSpawns(map, teams, current = false) {
   const entries = [];
   for (const { players, side } of Object.values(teams)) {
-    const choices = pool(map, side);
+    const choices = pool(map, side, current);
     for (const p of players)
       entries.push([p.id, choices.splice(Math.floor(random() * choices.length), 1)[0]]);
   }
@@ -92,7 +94,8 @@ export function plantSpot(map, site, carrier, mates) {
 export function counterFlash(map, b, airborne, clouds, at, actions) {
   if (!b.facing || at < b.blindUntil || b.engaged || b.p.gameSense < 60) return false;
   for (const e of airborne) {
-    if (e.grenade !== "flash" || e.land - at !== 0.5 || e.thrownAt >= at || b.ct === e.ct) continue;
+    if (e.grenade !== "flash" || e.land - at !== 0.5 || e.thrownAt >= at || (!b.live && b.ct === e.ct))
+      continue;
     const path = trace(map, e),
       p = path[Math.floor(((path.length - 1) * (at - e.thrownAt)) / (e.land - e.thrownAt))];
     const dx = p.x - b.pos.x,
@@ -103,7 +106,7 @@ export function counterFlash(map, b, airborne, clouds, at, actions) {
       !canSee(map, b.pos, p, clouds)
     )
       continue;
-    if (random() > b.p.gameSense / 135) continue;
+    if (random() > b.p.gameSense / (b.live && b.ct === e.ct ? 100 : 135)) continue;
     b.turnUntil = e.land;
     face(b, { x: b.pos.x - dx, y: b.pos.y - dy }, at);
     actions.push({ id: b.id, kind: "dodgeFlash", at, end: e.land });

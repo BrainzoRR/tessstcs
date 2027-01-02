@@ -1,3 +1,4 @@
+import { tournament } from "./proSamples.js";
 import { geometry11, geometry12, legacyGeometry } from "./geometry.js";
 import { lob } from "./ballistics.js";
 import { classic } from "./terrain.js";
@@ -96,6 +97,62 @@ function candidates(map, ct, type, goal) {
     }
   return lines;
 }
+// clean-v1 records the two endpoints, not the intervening flight. These
+// references have a separate index to preserve archived demo trajectories.
+const pairs = new Map();
+export function tournamentThrows(map) {
+  if (!pairs.has(map))
+    pairs.set(
+      map,
+      (tournament[map]?.throws ?? []).map(
+        ([grenade, ct, lower, x, y, u, v, flight, time, round, match, count], sample) => {
+          const level = lower ? "lower" : "upper";
+          return {
+            sample,
+            grenade,
+            ct: !!ct,
+            start: point([x, y], level),
+            end: point([u, v], level),
+            flight,
+            time,
+            round,
+            match,
+            count,
+          };
+        },
+      ),
+    );
+  return pairs.get(map);
+}
+function sampleThrow(map, squad, ct, type, goal, at, limit) {
+  const options = [];
+  for (const line of tournamentThrows(map)) {
+    if (line.ct !== ct || line.grenade !== type || line.end.level !== goal.level) continue;
+    const miss = distance(goal, line.end);
+    if (miss > (type === "flash" ? 56 : 40)) continue;
+    for (const actor of squad) {
+      if (!actor.tournament || actor.pos.under || actor.pos.level !== line.start.level) continue;
+      const gap = distance(actor.pos, line.start);
+      if (gap > 26) continue;
+      const cost =
+        gap * 1.6 +
+        miss +
+        Math.min(16, Math.abs(at - line.time) * 0.3) -
+        actor.p.utility * 0.3 -
+        Math.log2(line.count) * 1.5;
+      if (cost >= limit) continue;
+      const start = nearestLane(map, line.start);
+      if (distance(start, line.start) > 9 || !clearLine(map, actor.pos, start)) continue;
+      options.push({ actor, line, cost });
+    }
+  }
+  options.sort((a, b) => a.cost - b.cost);
+  for (const { actor, line } of options.slice(0, 3)) {
+    const path = lob(map, actor, line.end, type, line.flight);
+    if (!path || distance(path.pos, line.end) > 16 || path.pos.level !== line.end.level) continue;
+    return { actor, ...path, sample: line.sample };
+  }
+}
 export function selectThrow(map, squad, ct, grenade, goal, at, previous) {
   if (!squad.length) return;
   const snapped = classic
@@ -145,6 +202,10 @@ export function selectThrow(map, squad, ct, grenade, goal, at, previous) {
       score = cost;
     }
   }
+  if (squad[0].tournament) {
+    const paired = sampleThrow(map, squad, ct, type, goal, at, score);
+    if (paired) return paired;
+  }
   if (best) return best;
   // A modelled short toss must fit in the local corridor. Do not invent a
   // straight flight through a building when the library has no matching throw.
@@ -190,7 +251,9 @@ export function blastFlash(map, event, bots, clouds, at, emit) {
     const dot = Math.cos(yaw - (b.facing?.yaw ?? yaw));
     const friendly = b.ct === event.ct;
     const turn = friendly ? 0.24 : 1;
-    const seconds = (0.25 + 2.55 * Math.max(0, dot)) * Math.max(0.1, 1 - d / 105) * turn;
+    const seconds = b.live
+      ? (0.12 + 2.85 * ((1 + dot) / 2) ** 2.4) * Math.max(0.08, 1 - d / 104)
+      : (0.25 + 2.55 * Math.max(0, dot)) * Math.max(0.1, 1 - d / 105) * turn;
     if (seconds < 0.18 || at + seconds <= (b.blindUntil ?? 0)) continue;
     b.blindUntil = at + seconds;
     b.flasher = friendly ? null : bots.find((o) => o.id === event.actorId)?.p;
