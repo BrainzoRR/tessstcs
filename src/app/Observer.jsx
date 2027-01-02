@@ -215,6 +215,15 @@ export function Observer({ motion, view, frame, level }) {
     const byId = new Map(tracks.map((t) => [t.id, t]));
     const paths = new Map();
     const shots = (round.actions ?? []).filter((a) => a.kind === "shot");
+    const kits = (round.actions ?? [])
+      .filter((a) => a.kind === "kitDrop" && a.pos.level === level)
+      .map((a) => ({
+        ...a,
+        until: round.actions.find((b) => b.kind === "kitPickup" && b.kitId === a.kitId)?.at ?? Infinity,
+      }));
+    const hazards = round.timeline.filter(
+      (e) => e.kind === "hazard" && e.victimPositionSeed?.level === level,
+    );
     const drops = (round.actions ?? []).filter((a) => a.kind === "drop" && a.pos.level === level);
     // Build the two cover paths once per view. A faint rim follows the
     // same cell boundaries used for the shot and the player's route.
@@ -513,6 +522,15 @@ export function Observer({ motion, view, frame, level }) {
         }
         ctx.restore();
       }
+      if (!vision)
+        for (const kit of kits) {
+          if (time < kit.at || time >= kit.until) continue;
+          circle(x(kit.pos), y(kit.pos), r * 0.86, "#0b2132", "#72e3ff", 1.5);
+          ctx.fillStyle = "#91eeff";
+          ctx.textAlign = "center";
+          ctx.font = "bold " + Math.max(7, r * 0.73) + "px Arial";
+          ctx.fillText("KIT", x(kit.pos), y(kit.pos) + r * 0.26);
+        }
       const possession = movement.possession.findLast((p) => p.at <= time);
       if (!vision && possession?.pos?.level === level && (!plant || time < plant.elapsed)) {
         const pos = possession.pos;
@@ -523,9 +541,26 @@ export function Observer({ motion, view, frame, level }) {
         ctx.textAlign = "center";
         ctx.fillText("C4", x(pos), y(pos) + r * 0.3);
       }
+      if (!vision)
+        for (const e of hazards) {
+          const age = time - e.elapsed;
+          if (age < 0 || age > 1) continue;
+          const pos = e.victimPositionSeed;
+          ctx.save();
+          ctx.fillStyle = "#ffab70";
+          ctx.textAlign = "center";
+          ctx.strokeStyle = "#291622";
+          ctx.lineWidth = 3;
+          ctx.font = "bold " + Math.max(10, r) + "px Arial";
+          const text = (e.cause === "c4" ? "C4 " : e.friendly ? "FF " : "") + "−" + e.damage;
+          const h = y(pos) - (2 + age) * r;
+          ctx.strokeText(text, x(pos), h);
+          ctx.fillText(text, x(pos), h);
+          ctx.restore();
+        }
       for (const { t, p, dx: cx, dy: cy } of labels) {
         const color = tint[t.side];
-        const contact = firing.get(t.id);
+        const contact = !round.rules16 && firing.get(t.id);
         const yaw = contact
           ? Math.atan2(y(contact) - y(p), x(contact) - x(p))
           : t.looks.findLast((o) => o.at <= time)?.yaw;

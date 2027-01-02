@@ -323,7 +323,7 @@ export function buildMovement(round) {
   for (const team of ["teamA", "teamB"]) {
     const side = round.sides[team];
     for (const [slot, p] of round.startLoadouts[team].entries()) {
-      const death = round.timeline.find((e) => e.kind === "kill" && e.victimId === p.id)?.elapsed ?? Infinity;
+      const death = round.timeline.find((e) => (e.kind === "kill" || e.fatal) && e.victimId === p.id)?.elapsed ?? Infinity;
       const legs = (round.orders?.[p.id] ?? []).map((command) => {
         const path = command.direct
           ? sidePath(command.start, command.end)
@@ -336,6 +336,7 @@ export function buildMovement(round) {
         id: p.id,
         team,
         side,
+        ...(round.rules16 && {rules16:true}),
         number: tracks.length + 1,
         death,
         legs,

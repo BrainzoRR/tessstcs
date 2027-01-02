@@ -1,3 +1,4 @@
+import { replaySees } from "../src/lib/roundPhysics.js";
 import { withGeometry11 } from "../src/lib/geometry.js";
 import { projectRay } from "../src/lib/marksmanship.js";
 import {replayPortals} from "../src/lib/portals.js";
@@ -116,6 +117,7 @@ const combat = {
 const contacts = {
   nearbySamples: 0,
   noExchange: 0,
+  neitherSees: 0,
   overlapping: 0,
   hullIntersections: 0,
   closestUnits: null,
@@ -289,6 +291,10 @@ for (let i = 0; i < rounds; i++) {
         }
         if (500 * Math.max(Math.abs(a.x-b.x),Math.abs(a.y-b.y)) * units < 32 &&
             Math.abs(elevation(s.mapName,a)-elevation(s.mapName,b)) < 72) contacts.hullIntersections++;
+        if(s.rules16 && !replaySees(s,t,a,b,at) && !replaySees(s,ct,b,a,at)){
+          contacts.neitherSees++;
+          continue;
+        }
         if (!s.bursts.some((f) => f.from <= at && f.until >= at && (f.t === t.id || f.ct === ct.id)))
           {contacts.noExchange++;if(args.includes("--detail"))console.error("missed",s.mapName,i,at,a,b);}
       }

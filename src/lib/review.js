@@ -132,6 +132,7 @@ export function performance(entries, map) {
         const count = { teamA: 5, teamB: 5 };
         const odds = (k) => 1 / (1 + Math.exp((count[k === "teamA" ? "teamB" : "teamA"] - count[k]) * 0.81));
         for (const e of r.timeline ?? []) {
+          if (e.fatal && e.victimTeamKey in count) count[e.victimTeamKey]--;
           if (e.clutchAttempt && byId.has(e.actorId)) byId.get(e.actorId).clutches++;
           if (e.kind !== "kill" || !byId.has(e.killerId) || !byId.has(e.victimId)) continue;
           const k = byId.get(e.killerId),

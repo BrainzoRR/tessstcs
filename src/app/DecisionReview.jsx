@@ -13,6 +13,15 @@ export function readLabel(read, ru) {
 }
 
 const groups = {
+  denyPlant: "sound",
+  waitForCover: "pair",
+  kitDrop: "pair",
+  kitPickup: "pair",
+  holdFire: "pair",
+  handoff: "pair",
+  stash: "call",
+  retrieve: "call",
+  recoverC4: "call",
   arrival: "angle",
   giveWay: "pair",
   cutCall: "sound",
@@ -86,6 +95,15 @@ const options = {
   angle: ["Углы", "Angles"],
 };
 const labels = {
+  denyPlant: ["Проверяет плент по звуку установки", "Checks site on plant sound"],
+  waitForCover: ["Ждёт прикрытия для установки", "Waits for cover to plant"],
+  kitDrop: ["Потерял набор сапёра", "Dropped defuse kit"],
+  kitPickup: ["Подобрал набор сапёра", "Picked up defuse kit"],
+  holdFire: ["Не стреляет, на линии огня союзник", "Holds fire for teammate"],
+  handoff: ["Передал C4", "Passed C4"],
+  stash: ["Оставил C4 под охраной", "Left C4 under guard"],
+  retrieve: ["Возвращается за C4", "Returns for C4"],
+  recoverC4: ["Подобрал C4", "Recovered C4"],
   arrival: ["Ориентир по времени из демо", "Arrival benchmark from demos"],
   giveWay: ["Уступает проход напарнику", "Makes room for a teammate"],
   cutCall: ["Не успел передать контакт", "Killed before calling the contact"],

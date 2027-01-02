@@ -258,7 +258,7 @@ export function stopDelay(bot) {
 
 // Process BOTH schedules in chronological order within each simulation tick.
 // No late bullet can fire after its shooter died. Surviving actors keep their magazine.
-export function volley({ map, t, ct, burst, at, skills, actions, impact }) {
+export function volley({ map, t, ct, burst, at, skills, actions, impact, beforeShot }) {
   const firing = [t, ct];
   while (true) {
     const bot =
@@ -279,6 +279,10 @@ export function volley({ map, t, ct, burst, at, skills, actions, impact }) {
     if (g.reset) {
       g.chain = 0;
       g.reset = false;
+    }
+    if (beforeShot && !beforeShot(bot, target, when)) {
+      g.next = Math.max(g.next, at + 0.1);
+      continue;
     }
     const gap = distance(t.pos, ct.pos);
     const moving =

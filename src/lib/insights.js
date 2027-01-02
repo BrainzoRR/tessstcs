@@ -47,7 +47,7 @@ export function matchInsights(rounds, team, side = "all") {
           const victim = people.get(e.victimId);
           if (victim) victim.deaths++;
         } else if (p) {
-          if (e.elapsed - recent.get(e.victimId) <= 5) {
+          if (r.rules16 ? e.traded : e.elapsed - recent.get(e.victimId) <= 5) {
             p.trades++;
             trades.push({ id: p.id, pos: e.victimPositionSeed });
           }
@@ -58,6 +58,11 @@ export function matchInsights(rounds, team, side = "all") {
           }
         }
         recent.set(e.killerId, e.elapsed);
+      }
+      if (e.fatal && e.victimTeamKey === team) {
+        deaths.push({ id: e.victimId, pos: e.victimPositionSeed });
+        const victim = people.get(e.victimId);
+        if (victim) victim.deaths++;
       }
       if (!actor) continue;
       if (e.origin && e.pos && e.grenade) {

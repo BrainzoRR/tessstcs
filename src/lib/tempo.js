@@ -1,3 +1,5 @@
+import profiles from "./buyProfiles.json" with { type: "json" };
+
 // Rounded landmarks from the 5 s snapshots in Malekbennabi3/CS2_MAJOR
 // (Apache 2.0). First frag is interval-censored. Plant times are in seconds.
 // Order: first kill p10/50/90, plant p10/50/90, plant frequency, A share.
@@ -41,12 +43,24 @@ const defense = {
   Nuke: [0.617, 0.587],
   Overpass: [0.611, 0.563],
 };
-export function tempo(map, pace, variation) {
+export function tempo(map, pace, variation, buy, defenseBuy) {
   const [first, plant, frequency, shareA] = landmarks[map];
+  // Only the attacking team's own economy is known to its caller.
+  const sample = profiles[map]?.[buy === "antiEco" ? "full" : buy];
+  const ctSample = profiles[map]?.["CT-" + (defenseBuy === "antiEco" ? "full" : defenseBuy)];
+  const weight = sample ? sample.n / (sample.n + 60) : 0;
+  const blend = (prior, observed) => (sample ? prior + weight * (observed - prior) : prior);
+  const u = Math.max(0, Math.min(1, pace + variation));
   return {
-    opening: Math.round(Math.max(12, quantile(first, pace) - 2.5)),
-    objective: Math.round(Math.min(108, quantile(plant, Math.max(0, Math.min(1, pace + variation))))),
-    frequency,
+    opening: Math.round(
+      Math.max(12, blend(quantile(first, pace) - 2.5, sample && quantile(sample.first, pace))),
+    ),
+    objective: Math.round(Math.min(108, blend(quantile(plant, u), sample && quantile(sample.plant, u)))),
+    frequency: blend(frequency, sample?.rate),
+    // CT economy can move the defensive peek window by up to three seconds.
+    ...(ctSample && {
+      peekShift: Math.max(-3, Math.min(3, Math.round((ctSample.first[1] - first[1] + 2.5) * 0.45))),
+    }),
     shareA,
     ctOpen: defense[map][0],
     ctWin: defense[map][1],
