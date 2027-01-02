@@ -17,6 +17,7 @@ const speeds = {
 };
 export function speedLimit(b) {
   if (b.knife) return b.speed;
+  if (b.fine && b.scoped && b.gun.id === "AWP") return b.speed*.4;
   if (b.scoped && b.gun.id === "AWP" && b.stage === "peek") return b.speed * 0.4;
   return (b.speed * (speeds[b.gun.id] ?? 240)) / 250;
 }

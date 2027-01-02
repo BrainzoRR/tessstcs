@@ -32,10 +32,25 @@ export function weaponFrame(round, id, elapsed) {
   const flash = round?.timeline?.findLast(
     (a) => a.kind === "flash" && a.victimId === id && a.elapsed <= elapsed && a.blindUntil > elapsed,
   );
+  const loot =
+    round?.rules17 && history.findLast((a) => a.id === id && a.kind === "pickup" && a.at <= elapsed);
+  const scope =
+    round?.rules17 &&
+    history.findLast(
+      (a) =>
+        a.id === id &&
+        a.at <= elapsed &&
+        ["scopeIn", "rescope", "unscope", "bolt", "pickup"].includes(a.kind),
+    );
   const reload = last?.kind === "reload" && last.end > elapsed;
   const start = flash?.elapsed ?? last?.at,
     end = flash?.blindUntil ?? last?.end;
   return {
+    ...(round?.rules17 && {
+      picked: !!loot && elapsed - loot.at < 4 && loot.weapon === last?.weapon,
+      zoom:
+        (!last || last.weapon === "AWP") && ["scopeIn", "rescope"].includes(scope?.kind) ? scope.zoom : null,
+    }),
     weapon: last?.weapon,
     rounds: last?.kind === "reload" && !reload ? last.loaded : last?.rounds,
     flash: !!flash,

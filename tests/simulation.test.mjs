@@ -653,3 +653,28 @@ test("live decisions respect manual lane assignments, update team memory and lea
   assert.equal(old.summary.plans.teamB.read, undefined);
   assert.ok(!old.summary.actions.some(a => ["heard", "preAim", "helpCall", "entryCall"].includes(a.kind)));
 });
+
+test("Inferno recovery reaches the HUD, fires from the saved magazine and returns the AWP for free", () => {
+  const squads = ["AAA", "BBB"].map(id => {
+    const t = team(id, { aim:80, gameSense:80, utility:85, entry:80, clutch:80 });
+    Object.assign(t.coach,{ tacticalRating:80, motivationRating:80, mapKnowledge:80 });
+    return t;
+  });
+  const map = createMatchFromSetup(...squads,{seed:"weapon-inputs",format:"BO1",matchDate:"2026-01-01"}).maps[0];
+  const states = [map.teamAState,map.teamBState];
+  for (const state of states) for(const p of state.players) p.money=10000;
+  const r = runRound("weapon-round-3",states,"Inferno",{matchFormat:"BO1"});
+  const pick = r.summary.actions.find(a=>a.kind==="pickup" && a.id==="BBB-0" && a.weapon==="AWP");
+  assert.ok(pick);
+  const event=r.summary.timeline.find(e=>e.kind==="pickup" && e.actorId===pick.id && e.elapsed===pick.at);
+  assert.equal(event.snapshot.teamB.find(p=>p.id===pick.id).weaponLabel,"AWP");
+  const shot=r.summary.actions.find(a=>a.kind==="shot" && a.id===pick.id && a.at>pick.at);
+  assert.equal(shot.weapon,"AWP");
+  assert.equal(shot.rounds,pick.rounds-1);
+  assert.equal(r.teamBState.players.find(p=>p.id===pick.id).inventory.weaponId,"AWP");
+  const next=runRound("weapon-next",[r.teamAState,r.teamBState],"Inferno",{matchFormat:"BO1",roundNumber:3,displayRound:"R3"});
+  const hand=next.summary.economy.drops.teamB.find(d=>d.recovered);
+  assert.equal(hand.from,pick.id);
+  assert.equal(hand.cost,0);
+  assert.equal(next.summary.startLoadouts.teamB.find(p=>p.id===hand.to).weaponLabel,"AWP");
+});

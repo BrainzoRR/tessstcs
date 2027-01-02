@@ -1087,7 +1087,7 @@ function MatchApp() {
       const liveRoundDuration =
         scaledPreset.preRollMs + playbackFrames.length * frameDelay + scaledPreset.postRollMs;
       const completed = nextMatch.maps[currentMatch.currentMapIndex].finished ? nextMatch : null;
-      const intro=currentMatch.streamIntro===false ? 0 : playbackSummary.roundNumber===1 ? 5400 : playbackSummary.roundNumber===13 ? 4500 : playbackSummary.timeoutCalled ? 2400 : 0;
+      const intro=currentMatch.streamIntro===false ? 0 : playbackSummary.roundNumber===1 ? (playbackSummary.rules17 ? 11500 : 5400) : playbackSummary.roundNumber===13 ? 4500 : playbackSummary.timeoutCalled ? 2400 : 0;
       const plan = liveLayoutMode==="stream" ? streamPlan(playbackSummary, currentMatch.streamMinutes ?? 10, Boolean(completed),intro) : null;
       const commitDelay = plan?.duration ?? Math.max(speed, liveRoundDuration);
 
@@ -4609,10 +4609,10 @@ function StreamRoster({ data, latest, feed,elapsed,round }) {
       {players.map((player,index) => {
         const gun=weaponFrame(round,player.id,elapsed);
         const image=team.players.find(p=>p.id===player.id)?.portrait;
-        const weapon=gun.weapon==="GLOCK"?"Glock":gun.weapon==="USP"?"USP":player.weaponLabel;
+        const weapon=gun.weapon==="GLOCK"?"Glock":gun.weapon==="USP"?"USP":gun.picked ? (gun.weapon==="AK47"?"AK":gun.weapon) : player.weaponLabel;
         const kills = feed.filter((kill) => kill.killerId === player.id).length;
         return (
-          <div key={player.id} className="cast-player" data-dead={!player.alive} data-hot={latest?.killerId === player.id}>
+          <div key={player.id} className="cast-player" data-loot={gun.picked&&player.alive} data-dead={!player.alive} data-hot={latest?.killerId === player.id}>
             {player.alive&&(gun.reload||gun.flash)&&<i className="cast-action" data-flash={gun.flash} style={{width:gun.progress*100+"%"}}/>}
             <div className="cast-row">
               {typeof image==="string" && /^https:\/\//.test(image)&&<img loading="lazy" referrerPolicy="no-referrer" className="cast-photo" src={image} alt="" onError={e=>e.currentTarget.hidden=true}/>}
@@ -4622,7 +4622,7 @@ function StreamRoster({ data, latest, feed,elapsed,round }) {
                 data.economy?.drops?.[key]?.some(d=>d.to===player.id) && <em>↓</em>}
               {kills > 0 && <em>{kills}K</em>}
               {player.alive&&<WeaponIcon id={weapon}/>}
-              <b>{player.alive ? gun.flash?"FLASH":gun.reload?"RELOAD":weapon+(gun.rounds!=null?" · "+gun.rounds:"") : <Skull size={18} />}</b>
+              <b>{player.alive ? gun.flash?"FLASH":gun.reload?"RELOAD":(gun.picked?"↑ ":gun.zoom?gun.zoom+"× ":"")+weapon+(gun.rounds!=null?" · "+gun.rounds:"") : <Skull size={18} />}</b>
             </div>
             <div className="cast-details">
               <span>{team.players.find((p) => p.id === player.id)?.isCaptain ? "★ " : ""}{shortRoleLabel(player.role)}</span>

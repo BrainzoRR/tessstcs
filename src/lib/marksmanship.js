@@ -103,11 +103,13 @@ export function resolveRay(map, from, to, lateral, z, g, allowCover = true, fine
     ray.max = energy * scale * Math.exp(-ray.length / scale / 4700);
     ray.layers = 0;
     ray.energy = true;
+    if(g.fine)ray.track=[];
   }
   if (!clearLine(map, from, point, 64, height, ray) || !ray.used) return null;
   g.throughCover = true;
   g.barrier = {
     material: ray.material,
+    ...(ray.track && {surfaces:ray.track.map(s=>({...s,units:+s.units.toFixed(2)}))}),
     thickness: +ray.thickness.toFixed(2),
     ...(ray.spatial && { units: +((ray.thickness * 250) / mapLayout(map).speed).toFixed(1) }),
     ...(enhanced && { layers: ray.layers }),
@@ -160,7 +162,7 @@ export function fireRay(map, bot, target, burst, gap, skill, when, moving, patte
     (when < bot.blindUntil ? 11 : 1) *
     (when < bot.panic ? 1.33 : 1) *
     (bot.pos.lift < 0 ? 0.85 : 1) *
-    (pattern.transfer ? 1.32 : 1);
+    (pattern.transfer ? 1.32 : 1) * (pattern.spread??1);
   const duck = Math.min(0, target.pos.lift ?? 0);
   const kick = depth * 0.012;
   g.plannedCover = Boolean(contact.drill && g.chain < 2);

@@ -5,6 +5,7 @@ import { counterPlayer } from "./matchplay.js";
 import {coachResponse} from "./tactical.js";
 import {legacyGeometry, withLegacyGeometry, geometry11, withGeometry11,geometry12,withGeometry12} from "./geometry.js";
 import { classic } from "./terrain.js";
+import { recordDuels } from "./roundPlay.js";
 import { counterPlan, ENGINE } from "./preparation.js";
 import {styles, bookOf,combineCalls,adjustPlan,callWeight} from "./playbook.js";
 import {volley} from "./gunplay.js";
@@ -1356,9 +1357,17 @@ function purchasePlayerLoadout(player, side, roundType, hero) {
   return { player: next, spent, loadoutValue: inventory.value };
 }
 
-function prepareTeamForRound(teamStateInput, roundType) {
+function prepareTeamForRound(teamStateInput, roundType, fine) {
   const teamState = ensureMapForm(deepClone(teamStateInput));
+  const receiver = fine && roundType !== "pistol" && teamState.players.find(p=>p.role==="AWPer" && p.inventory.weaponId!=="AWP");
+  const donor = receiver && teamState.players.find(p=>p.role!=="AWPer" && p.inventory.weaponId==="AWP");
+  if (donor) {
+    const weapon=receiver.inventory.weaponId;
+    receiver.inventory=updateInventoryMeta({...receiver.inventory,weaponId:"AWP"});
+    donor.inventory=updateInventoryMeta({...donor.inventory,weaponId:weapon});
+  }
   const drops = roundType === "pistol" ? [] : reserveDrops(teamState, roundType, WEAPON_CATALOG);
+  if(donor)drops.push({from:donor.id,to:receiver.id,weapon:"AWP",cost:0,recovered:true});
   const hero = heroBuyer(teamState, roundType, WEAPON_CATALOG);
   let totalSpent = sum(drops.map((d) => d.cost));
   let totalLoadoutValue = 0;
@@ -1390,6 +1399,7 @@ function resetTeamForHalf(teamStateInput, side, money) {
   teamState.side = side;
   teamState.reads = [];
   delete teamState.patterns;
+  for(const p of teamState.players)delete p.encounters;
   teamState.recentResults=[]; teamState.lastBuy=null;
   teamState.lossStreak = 0;
   teamState.lossLevel = money === 800 ? 1 : 0;
@@ -1878,7 +1888,7 @@ export function simulateRound(teamAStateInput, teamBStateInput, mapName, economy
   if(!geometry12 && roundContext.version==="12.0.0") return withGeometry12(()=>simulateRound(teamAStateInput,teamBStateInput,mapName,economy,roundContext));
   if(!geometry11 && roundContext.version==="11.0.0")
     return withGeometry11(()=>simulateRound(teamAStateInput,teamBStateInput,mapName,economy,roundContext));
-  if(!geometry12 && !geometry11 && !legacyGeometry && roundContext.version && ![ENGINE,"15.0.0","14.0.0","13.0.0"].includes(roundContext.version))
+  if(!geometry12 && !geometry11 && !legacyGeometry && roundContext.version && ![ENGINE,"16.0.0","15.0.0","14.0.0","13.0.0"].includes(roundContext.version))
     return withLegacyGeometry(()=>simulateRound(teamAStateInput,teamBStateInput,mapName,economy,roundContext));
   if (hasRandomState()) {
     return simulateRoundInternal(teamAStateInput, teamBStateInput, mapName, economy, roundContext);
@@ -1892,8 +1902,9 @@ export function simulateRound(teamAStateInput, teamBStateInput, mapName, economy
 }
 
 function simulateRoundInternal(teamAStateInput, teamBStateInput, mapName, economy, roundContext) {
-  const preparedTeamA = prepareTeamForRound(teamAStateInput, roundContext.roundType.teamA);
-  const preparedTeamB = prepareTeamForRound(teamBStateInput, roundContext.roundType.teamB);
+  const fine = !roundContext.version || roundContext.version === ENGINE;
+  const preparedTeamA = prepareTeamForRound(teamAStateInput, roundContext.roundType.teamA, fine);
+  const preparedTeamB = prepareTeamForRound(teamBStateInput, roundContext.roundType.teamB, fine);
   const teamStates = {
     teamA: preparedTeamA.teamState,
     teamB: preparedTeamB.teamState,
@@ -1929,7 +1940,7 @@ function simulateRoundInternal(teamAStateInput, teamBStateInput, mapName, econom
     tKey === "teamA"
       ? { teamA: round(tWinProbability, 3), teamB: round(1 - tWinProbability, 3) }
       : { teamA: round(1 - tWinProbability, 3), teamB: round(tWinProbability, 3) };
-  const rules = !roundContext.version || roundContext.version === ENGINE;
+  const rules = fine || roundContext.version === "16.0.0";
   const timing = tempo(mapName, random(), rand(-0.24,0.24), rules ? roundContext.roundType[tKey] : null, rules ? roundContext.roundType[ctKey] : null);
   const plans = Object.fromEntries([tKey,ctKey].map(k=>[k,combineCalls(teamStates[k],mapName,roundContext.timeoutCalled===k)]));
   const attack=plans[tKey],defense=plans[ctKey];
@@ -1938,6 +1949,7 @@ function simulateRoundInternal(teamAStateInput, teamBStateInput, mapName, econom
   const pro=awareness && !["7.0.0","8.0.0"].includes(roundContext.version);
   const enhanced = !geometry12 && !geometry11 && !legacyGeometry;
   const modern = pro && roundContext.version !== "9.0.0" ? {
+    fine: enhanced && fine,
     rules: enhanced && rules,
     tournament: enhanced && (rules || roundContext.version === "15.0.0"),
     live: enhanced && roundContext.version !== "13.0.0",
@@ -2085,7 +2097,7 @@ function simulateRoundInternal(teamAStateInput, teamBStateInput, mapName, econom
       maybeClutch(tKey,ctKey);maybeClutch(ctKey,tKey);
       return death;
     },
-    duel({t,ct,at,edge,angle,phase,site,range,nearby,lastDeath,burst,actions,collateral,beforeShot}) {
+    duel({t,ct,at,edge,angle,phase,site,range,nearby,lastDeath,burst,actions,collateral,beforeShot,trace}) {
       elapsed=at;
       if (!burst.started) {
         burst.started=true;
@@ -2123,10 +2135,10 @@ function simulateRoundInternal(teamAStateInput, teamBStateInput, mapName, econom
           seeds:{T:pair[0].pos,CT:pair[1].pos},logs,elapsed,roundFlags,
           firstKillTaken:Boolean(lastDeath||death),flashSupport:at<=other.blindUntil?other.flasher:null,
           lastDeath:death??lastDeath,tacticalPenalty,timeline});
-        if(!shot.collateral && shot.weapon==="AWP")collateral(bot,other,shot,hit);
+        if(!trace && !shot.collateral && shot.weapon==="AWP")collateral(bot,other,shot,hit);
         return true;
       }
-      volley({map:mapName,t,ct,at,burst,actions,beforeShot,skills:burst.skills,impact:hit});
+      volley({map:mapName,t,ct,at,burst,actions,beforeShot,trace,skills:burst.skills,impact:hit});
       if(death) {
         maybeClutch(tKey,ctKey);
         maybeClutch(ctKey,tKey);
@@ -2178,6 +2190,7 @@ function simulateRoundInternal(teamAStateInput, teamBStateInput, mapName, econom
   } else observed=plantedAt?plantSite:timeline.findLast(e=>e.kind==="kill" && e.site===plantSite)?.site;
   for(const key of [tKey,ctKey]){
     const team=teamStates[key];
+    if(modern?.fine)recordDuels(team,timeline);
     team.lastBuy=roundContext.roundType[key];
     team.lastEnemyBuy=roundContext.roundType[key==="teamA"?"teamB":"teamA"];
     team.reads=[...(team.reads??[]),key===tKey?plantSite:observed??"unknown"].slice(-4);
@@ -2233,6 +2246,7 @@ function simulateRoundInternal(teamAStateInput, teamBStateInput, mapName, econom
     teamAState: nextTeamA,
     teamBState: nextTeamB,
     summary: {
+      ...(modern?.fine && {rules17:true}),
       ...(modern?.rules && {rules16:true}),
       ...(legacyGeometry && {legacyGeometry:true}),
       ...(geometry11 && {geometry11:true}),
@@ -2392,7 +2406,7 @@ function markMapWinner(map, match, winnerKey) {
 export function stepMatch(matchInput) {
   if(!geometry12 && matchInput.record?.version==="12.0.0") return withGeometry12(()=>stepMatch(matchInput));
   if(!geometry11 && matchInput.record?.version==="11.0.0") return withGeometry11(()=>stepMatch(matchInput));
-  if(!geometry12 && !geometry11 && !legacyGeometry && matchInput.record?.version && ![ENGINE,"15.0.0","14.0.0","13.0.0"].includes(matchInput.record.version))
+  if(!geometry12 && !geometry11 && !legacyGeometry && matchInput.record?.version && ![ENGINE,"16.0.0","15.0.0","14.0.0","13.0.0"].includes(matchInput.record.version))
     return withLegacyGeometry(()=>stepMatch(matchInput));
   if (matchInput.status !== "live") return deepClone(matchInput);
   // Old saved live matches acquire a deterministic stream once, without changing

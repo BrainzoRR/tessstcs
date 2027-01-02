@@ -25,7 +25,7 @@ self.onmessage = async ({ data }) => {
         self.postMessage({ maps: replay.maps.map(({ mapName, rounds }) => ({ mapName, rounds })) });
         return;
       }
-      if (version !== ENGINE && version !== "15.0.0" && version !== "14.0.0" && version !== "13.0.0" && version !== "12.0.0" && version !== "11.0.0" && version !== "10.0.0" && version !== "9.0.0" && version !== "8.0.0" && version !== "7.0.0" && version !== "6.0.0") throw Error("version");
+      if (version !== ENGINE && version !== "16.0.0" && version !== "15.0.0" && version !== "14.0.0" && version !== "13.0.0" && version !== "12.0.0" && version !== "11.0.0" && version !== "10.0.0" && version !== "9.0.0" && version !== "8.0.0" && version !== "7.0.0" && version !== "6.0.0") throw Error("version");
       const setup = createMatchFromSetup(teamA, teamB, settings);
       setup.record.version = version;
       const result = simulateEntireMatch(startMatch(setup)).results;

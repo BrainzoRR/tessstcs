@@ -728,8 +728,10 @@ export function clearLine(map, a, b, eye = 64, target = 64, penetration = null) 
           penetration.lastMetal !== metal[i]
         ) {
           penetration.layers++;
+          if(penetration.track)penetration.track.push({material:metal[i]?"metal":"wood",units:0});
           penetration.used += metal[i] ? 0.45 : 0.18;
         }
+        if(penetration.track)penetration.track.at(-1).units+=width*250/mapLayout(map).speed;
         penetration.lastExit = exit;
         penetration.lastMetal = metal[i];
       }

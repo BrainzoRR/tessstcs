@@ -198,7 +198,7 @@ function yieldLanding(map, b, other, at) {
   }
 }
 
-export function advance(map, b, at, fire, enemies, clouds = [], allies = []) {
+export function advance(map, b, at, fire, enemies, clouds = [], allies = [], step = 0.25) {
   if (!b.path || b.offset >= b.path.length) return;
   const requested =
     (b.pro ? Math.min(b.pace * (at < b.swingUntil ? 1.18 : at < b.slowUntil ? 0.72 : 1), b.speed) : b.pace) *

@@ -1,4 +1,5 @@
 import { distance, nearestLane, route, clearLine, walk } from "./navigation.js";
+import { sameGround } from "./terrain.js";
 import { random } from "./simulationRandom.js";
 
 // Rank locally reachable cover by how much it breaks the last firing line.
@@ -49,22 +50,67 @@ export function droppedArms(map, bots, catalog, refresh, emit, actions) {
     if (catalog[g.id].type === "pistol") return;
     const pos = at < b.lift?.end && b.lift.from ? b.lift.from : b.pos;
     floor.push({ pos, from: b.id, at, gun: { ...g, reload: 0, chain: 0 }, owner: b.team });
-    actions.push({ kind: "drop", at, id: b.id, pos, weapon: g.id, index: floor.length - 1 });
+    actions.push({
+      kind: "drop",
+      at,
+      id: b.id,
+      pos,
+      ...(b.fine && { ammo: [g.rounds, g.reserve] }),
+      weapon: g.id,
+      index: floor.length - 1,
+    });
   }
   function seek(b, at, allowHunt) {
+    if (b.fine && (b.loot?.taken || at >= b.lootUntil)) b.loot = null;
     if (b.primary || at < b.nextLoot || b.pos.under) return;
-    b.nextLoot = at + 1;
+    b.nextLoot = at + (b.fine ? 0.25 : 1);
     const here = catalog[b.gun.id];
-    for (const item of floor) {
+    const items =
+      b.fine && floor.length > 1
+        ? [...floor].sort((a, c) => catalog[c.gun.id].cost - catalog[a.gun.id].cost)
+        : floor;
+    for (const item of items) {
       if (item.taken || item.pos.level !== b.pos.level || item.pos.under || item.from === b.id) continue;
       const next = catalog[item.gun.id],
         d = distance(item.pos, b.pos);
-      if (d > 34 || (!item.gun.rounds && !item.gun.reserve)) continue;
+      const valuable = b.fine && next.id === "AWP";
+      const known = valuable && (item.owner === b.team || (d < 65 && clearLine(map, b.pos, item.pos)));
+      if (d > (known ? 78 : 34) || (!item.gun.rounds && !item.gun.reserve)) continue;
+      if (
+        known &&
+        allowHunt &&
+        d > 8 &&
+        d < 40 &&
+        !item.guarded &&
+        !b.assigned &&
+        !b.loot &&
+        !b.engaged &&
+        clearLine(map, b.pos, item.pos)
+      ) {
+        const runner = bots.find(
+          (m) => m !== b && m.team === b.team && m.p.alive && m.loot === item && at < m.lootUntil,
+        );
+        if (runner || here.id === "AWP") {
+          b.guardLoot = item;
+          b.guardUntil = at + 2.25;
+          item.guarded = true;
+          actions.push({
+            at,
+            kind: "guardWeapon",
+            id: b.id,
+            ...(runner && { to: runner.id }),
+            aim: item.pos,
+            weapon: next.id,
+          });
+          return;
+        }
+      }
       if (
         b.style &&
         next.id === "AWP" &&
         b.p.role !== "AWPer" &&
-        (here.tier >= 4 || bots.some((m) => m !== b && m.team === b.team && m.p.alive && m.gun.id === "AWP"))
+        ((!valuable && here.tier >= 4) ||
+          bots.some((m) => m !== b && m.team === b.team && m.p.alive && m.gun.id === "AWP"))
       )
         continue;
       const upgrade =
@@ -73,11 +119,18 @@ export function droppedArms(map, bots, catalog, refresh, emit, actions) {
         (next.id === "AWP" && b.p.role === "AWPer" && here.id !== "AWP");
       if (!upgrade && !(d < 8 && allowHunt && item.owner !== b.team && next.tier >= 3)) continue;
       const path = route(map, b.pos, item.pos);
-      if (path.length > 40) continue;
+      if (path.length > (known ? 95 : 40)) continue;
+      if (b.fine && d <= 7 && !sameGround(map, b.pos, item.pos)) continue;
       if (d > 7 || path.length > 10 || !clearLine(map, b.pos, item.pos)) {
-        if (upgrade && allowHunt && !b.loot && !bots.some((m) => m.p.alive && m.loot === item)) {
+        if (
+          upgrade &&
+          allowHunt &&
+          !b.loot &&
+          !bots.some((m) => m.p.alive && m.loot === item && (!b.fine || at < m.lootUntil))
+        ) {
           b.loot = item;
-          b.lootUntil = at + 2.5;
+          b.lootUntil = at + (known ? 1 + path.length / (b.speed * 0.74) : 2.5);
+          if (known) actions.push({ kind: "retrieveAWP", id: b.id, at, aim: item.pos, to: item.from });
         }
         continue;
       }
@@ -95,11 +148,18 @@ export function droppedArms(map, bots, catalog, refresh, emit, actions) {
       item.taken = true;
       b.loot = null;
       b.gun = { ...item.gun, next: at + 0.8, last: at };
+      if (b.fine) {
+        b.scoped = false;
+        b.knife = false;
+        b.gun.reset = true;
+        delete b.gun.boltUntil;
+      }
       b.p.roundLoadout = refresh({ ...b.p.roundLoadout, weaponId: next.id });
       const info = { player: b.id, from: item.from, weapon: next.id, at };
       pickups.push(info);
       actions.push({
         kind: "pickup",
+        ...(b.fine && { pos: b.pos, from: item.from, previous: here.id, remaining: b.gun.reserve }),
         at,
         id: b.id,
         index: floor.indexOf(item),

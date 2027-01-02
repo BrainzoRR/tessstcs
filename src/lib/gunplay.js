@@ -1,3 +1,4 @@
+import { spreadFactor } from "./precision.js";
 import { fireRay, isSmg } from "./marksmanship.js";
 import { random } from "./simulationRandom.js";
 import { traits } from "./playbook.js";
@@ -109,7 +110,9 @@ export function acquisition(bot, edge, at, enemy) {
   const familiarity = bot.stage === "deploy" ? (bot.practice ?? 0) * 0.006 : 0;
   return Math.max(
     0.11,
-    0.39 +
+    0.39 -
+      (bot.fine ? 0.14 * ((bot.p.mapForm ?? 1) - 1) : 0) +
+      (bot.fine && bot.rival && bot.rival === enemy?.id ? (bot.revenge ? -0.025 : 0.04) : 0) +
       pivot +
       adjustment -
       (bot.pro && bot.leg && turn < 0.55 && bot.gun.id !== "AWP"
@@ -175,6 +178,7 @@ export function shotPattern(bot, target, gap, when) {
     { AK47: 1.16, M4: 0.86, GALIL: 1.04, FAMAS: 0.96, AUG: 0.8, SG553: 1.03 }[g.id] ?? (smg ? 0.78 : 1);
   const residual =
     factor *
+    (bot.form ? 1 + (0.62 - bot.form.sustained) * 0.6 : 1) *
     (1.22 - s.control + (panic ? 0.32 : 0)) *
     (bot.habits ? 1 + 0.24 * (1 - bot.habits.composure) + (transfer ? 0.32 : 0) : 1);
   const x = n ? Math.sin(n * 0.86 + factor) * Math.max(0, n - 2) * residual * 0.09 : 0;
@@ -258,7 +262,7 @@ export function stopDelay(bot) {
 
 // Process BOTH schedules in chronological order within each simulation tick.
 // No late bullet can fire after its shooter died. Surviving actors keep their magazine.
-export function volley({ map, t, ct, burst, at, skills, actions, impact, beforeShot }) {
+export function volley({ map, t, ct, burst, at, skills, actions, impact, beforeShot, trace }) {
   const firing = [t, ct];
   while (true) {
     const bot =
@@ -291,6 +295,10 @@ export function volley({ map, t, ct, burst, at, skills, actions, impact, beforeS
         when < bot.lift.end &&
         (!bot.lift.top || when < bot.lift.up || when > bot.lift.down));
     const pattern = bot.style && shotPattern(bot, target, gap, when);
+    if (bot.fine) {
+      g.fine = true;
+      pattern.spread = spreadFactor(bot, target, when, burst.sight[bot.ct ? 1 : 0], pattern);
+    }
     const part = bot.motor
       ? fireRay(map, bot, target, burst, gap, skills[firing.indexOf(bot)], when, moving, pattern)
       : hitPart(map, bot, target, gap, skills[firing.indexOf(bot)], when, moving);
@@ -314,6 +322,11 @@ export function volley({ map, t, ct, burst, at, skills, actions, impact, beforeS
     }
     const shot = {
       kind: "shot",
+      ...(bot.fine && {
+        tick: at,
+        ...(bot.lateStop === at && { lateStop: true }),
+        ...(g.id === "AWP" && { zoom: bot.scoped ? bot.zoom : 0 }),
+      }),
       ...(bot.motor && { ray: g.ray }),
       ...(bot.live && { preference: bot.firingStyle, corner: (bot.ct ? -burst.corner : burst.corner) || 0 }),
       ...(bot.habits && {
@@ -342,7 +355,13 @@ export function volley({ map, t, ct, burst, at, skills, actions, impact, beforeS
         : 0,
     };
     actions.push(shot);
-    if (part && impact(bot, target, shot)) return true;
+    if (bot.fine && g.id === "AWP") {
+      bot.scoped = false;
+      g.boltUntil = when + 1.06;
+      g.next = when + g.interval;
+      actions.push({ at: when, id: bot.id, kind: "bolt", end: g.boltUntil });
+    }
+    if (trace ? trace(bot, target, shot, impact) : part && impact(bot, target, shot)) return true;
   }
   return false;
 }
