@@ -1,3 +1,4 @@
+import { mergeRating, ratingMetrics, ratingView } from "./rating3.js";
 import { resolveRadarZoneLabel } from "./radar.js";
 import { elevation } from "./terrain.js";
 const rate = (wins, attempts) => (attempts ? Math.round((100 * wins) / attempts) : null);
@@ -54,7 +55,7 @@ export function roundStats(entries, selected = "all") {
       if (entry.data.winnerKey) pair[entry.data.winnerKey === leftKey ? "left" : "right"]++;
       for (const map of maps) if (map.winnerKey) pair[map.winnerKey === leftKey ? "leftMaps" : "rightMaps"]++;
       if (selected === "all")
-        for (const p of list(entry.data.players)) {
+        for (const p of list(ratingView(entry.data).players)) {
           if (!p?.nickname || !Number.isFinite(p.rating)) continue;
           const row = bucket(results, p.nickname.toLowerCase(), {
             nickname: p.nickname,
@@ -65,6 +66,7 @@ export function roundStats(entries, selected = "all") {
           });
           const weight = p.roundsPlayed || 1;
           row.series++;
+          row.ratingTotals = mergeRating(row.ratingTotals, p.ratingTotals);
           row.points += weight * p.rating;
           row.rounds += weight;
           row.scores.push({ date: entry.matchDate ?? entry.date, rating: p.rating });
@@ -108,7 +110,10 @@ export function roundStats(entries, selected = "all") {
             elevation(map.mapName, e.killerPositionSeed) - elevation(map.mapName, e.victimPositionSeed) > 64
           )
             name.high++;
-          if(e.grenadeKill){ const thrower=player(ids.get(e.killerId)); if(thrower)thrower.utilityDamage+=e.damage||0; }
+          if (e.grenadeKill) {
+            const thrower = player(ids.get(e.killerId));
+            if (thrower) thrower.utilityDamage += e.damage || 0;
+          }
           if (e.flashAssistId) {
             const support = player(ids.get(e.flashAssistId));
             if (support) support.flashAssists++;
@@ -135,9 +140,14 @@ export function roundStats(entries, selected = "all") {
           const actor = player(ids.get(e.actorId));
           if (!actor) continue;
           if (e.kind === "smoke") actor.smokes++;
-          if (e.grenade==="flash" || (e.kind==="flash" && e.thrownAt==null)) actor.flashes++;
+          if (e.grenade === "flash" || (e.kind === "flash" && e.thrownAt == null)) actor.flashes++;
           if (e.kind === "utility" && ["molotov", "incendiary"].includes(e.grenade)) actor.fire++;
-          if (e.utilityHit || e.grenade === "he" || e.fireDamage || (e.kind === "damage" && e.label?.includes(" burns ")))
+          if (
+            e.utilityHit ||
+            e.grenade === "he" ||
+            e.fireDamage ||
+            (e.kind === "damage" && e.label?.includes(" burns "))
+          )
             actor.utilityDamage += e.damage || 0;
           if (e.clutchAttempt) attempts.add(actor);
         }
@@ -198,7 +208,7 @@ export function roundStats(entries, selected = "all") {
         nickname: row.nickname,
         series: row.series,
         rounds: row.rounds,
-        rating: +(row.points / row.rounds).toFixed(2),
+        rating: ratingMetrics(row.ratingTotals).rating ?? +(row.points / row.rounds).toFixed(2),
         last: scores.at(-1).rating,
         delta: +(scores.at(-1).rating - scores[0].rating).toFixed(2),
         scores,

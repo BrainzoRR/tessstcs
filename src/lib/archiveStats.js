@@ -1,10 +1,7 @@
+import { mergeRating, ratingMetrics, playersOnMap, legacyRating } from "./rating3.js";
 const DEFAULT_TOURNAMENT_NAME = "Custom Event";
 const DEFAULT_STAGE = "Group Stage";
 const DEFAULT_EVENT_TYPE = "Online";
-
-function clamp(value, min, max) {
-  return Math.min(max, Math.max(min, value));
-}
 
 function roundMetric(value, digits = 0) {
   const factor = 10 ** digits;
@@ -276,16 +273,7 @@ export function derivePlayerMetrics(stats) {
   const adr = damage / roundsPlayed;
   const kast = kastRounds / roundsPlayed;
   const impact = (2 * kpr + 2.5 * (entriesWon / roundsPlayed) + openingKills / roundsPlayed) / 3;
-  const rawRating =
-    (kpr * 0.73 +
-      (0.44 - dpr) * 0.54 +
-      (adr / 100) * 0.38 +
-      kast * 0.16 +
-      impact * 0.1) *
-    1.08;
-  const sampleWeight = clamp((roundsPlayed - 1) / 8, 0.14, 1);
-  const rating = clamp(1 + (rawRating - 1) * sampleWeight, 0.35, 2.08);
-
+  const rating = legacyRating(kpr,dpr,adr,kast,impact,roundsPlayed);
   return {
     kills,
     deaths,
@@ -301,14 +289,16 @@ export function derivePlayerMetrics(stats) {
     hsPercent: roundMetric((headshots / Math.max(1, kills)) * 100, 0),
     impact: roundMetric(impact, 2),
     rating: roundMetric(rating, 2),
+    kdDiff: kills-deaths,
+    ...ratingMetrics(stats.ratingTotals),
   };
 }
 
-export function aggregatePlayerStats(entries) {
+export function aggregatePlayerStats(entries, selected="all") {
   const players = new Map();
 
   filterArchiveEntries(entries, createArchiveFilters(), { statsOnly: true }).forEach((entry) => {
-    safeArray(entry.data?.players).forEach((player) => {
+    playersOnMap(entry.data, selected).forEach((player) => {
       // Key by nickname only (not id) so a player who transferred teams —
       // different player.id but same nickname — is counted as ONE player
       // across all their appearances. teamHistory tracks each team they
@@ -376,6 +366,8 @@ export function aggregatePlayerStats(entries) {
       teamAgg.seriesPlayed += 1;
       teamAgg.kills += player.kills ?? 0;
       teamAgg.deaths += player.deaths ?? 0;
+      teamAgg.ratingTotals=mergeRating(teamAgg.ratingTotals,player.ratingTotals);
+      aggregate.ratingTotals=mergeRating(aggregate.ratingTotals,player.ratingTotals);
       teamAgg.assists += player.assists ?? 0;
       teamAgg.damage += player.damage ?? 0;
       teamAgg.headshots += player.headshots ?? 0;

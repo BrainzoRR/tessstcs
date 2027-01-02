@@ -1,4 +1,6 @@
 "use client";
+import {ratingView,mergeRating} from "../lib/rating3.js";
+import {RatingCell,ratingColumns as performanceColumns,ratingText,RatingNote} from "./RatingCells";
 import {activeSmoke} from "../lib/lineups.js";
 import {prepareSeries} from "../lib/preparation.js";
 import {Lab, ContextStats, Preparation, Review, HalfReport, MapMoment} from "./Review";
@@ -95,7 +97,7 @@ import { validateImport } from "../lib/historyValidation.js";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from "@/components/ui/dialog";
 import {
   aggregateMapStats,
-  aggregatePlayerStats,
+  aggregatePlayerStats, derivePlayerMetrics,
   aggregateTeamStats,
   aggregateTournamentStats,
   buildArchiveOptions,
@@ -1171,20 +1173,21 @@ function MatchApp() {
     () => filterArchiveEntries(state.matchHistory, historyFilters),
     [state.matchHistory, historyFilters]
   );
+  const ratedHistory=useMemo(()=>state.matchHistory.map(entry=>({...entry,data:ratingView(entry.data)})),[state.matchHistory]);
   const statsEntries = useMemo(
-    () => filterArchiveEntries(state.matchHistory, historyFilters, { statsOnly: true }),
-    [state.matchHistory, historyFilters]
+    () => filterArchiveEntries(ratedHistory, historyFilters, { statsOnly: true }),
+    [ratedHistory, historyFilters]
   );
   const archiveOverview = useMemo(() => buildArchiveOverview(state.matchHistory), [state.matchHistory]);
   const statsViewModel = useMemo(
     () => ({
       overview: buildArchiveOverview(statsEntries),
-      players: aggregatePlayerStats(statsEntries),
+      players: aggregatePlayerStats(statsEntries,historyFilters.map),
       teams: aggregateTeamStats(statsEntries),
       maps: aggregateMapStats(statsEntries),
       tournaments: aggregateTournamentStats(statsEntries),
     }),
-    [statsEntries]
+    [statsEntries,historyFilters.map]
   );
 
   const canStartMatch =
@@ -1385,7 +1388,7 @@ function MatchApp() {
                 onSetupChange={setMatchSetup}
                 onStartVeto={handleStartVeto}
                 canStartMatch={canStartMatch}
-                matchHistory={state.matchHistory}
+                matchHistory={ratedHistory}
               />
             )}
             {resolvedActiveView === "veto" && resolvedCurrentMatch && (
@@ -1534,7 +1537,7 @@ function MatchApp() {
         {selectedPlayerKey && (
           <PlayerDetailModal
             playerKey={selectedPlayerKey}
-            matchHistory={state.matchHistory}
+            matchHistory={ratedHistory}
             onClose={() => setSelectedPlayerKey(null)}
           />
         )}
@@ -6652,8 +6655,8 @@ function ArchiveFilters({ filters, onChange, options, mobile = false }) {
 function StatsDataTable({ columns, rows, rowKey, onRowClick, sortBy, sortDir, onSort }) {
   return (
     <div className="overflow-x-auto cs2-scroll">
-      <table className="min-w-full text-sm">
-        <thead className="text-left text-xs uppercase tracking-[0.18em] text-muted">
+      <table className="min-w-full whitespace-nowrap text-sm">
+        <thead className="text-left text-xs uppercase tracking-[0.12em] text-muted">
           <tr>
             {columns.map((column) => (
               <th
@@ -6741,7 +6744,7 @@ function StatsView({ filters, onFiltersChange, options, overview, stats, mobile 
     { key: "role", label: "Role", sortable: true },
     { key: "teamLabel", label: "Team", sortable: true },
     { key: "seriesPlayed", label: "Series", align: "right", sortable: true },
-    { key: "rating", label: "Rating", align: "right", sortable: true, render: (row) => <span style={{ color: getRatingColor(row.rating) }}>{row.rating.toFixed(2)}</span> },
+    ...performanceColumns.map(([key,label])=>({key,label,align:"right",sortable:true,render:row=><RatingCell player={row} field={key}/>})),
     { key: "kd", label: "K/D", align: "right", sortable: true, render: (row) => row.kd?.toFixed(2) },
     { key: "adr", label: "ADR", align: "right", sortable: true },
     { key: "kastPercent", label: "KAST%", align: "right", sortable: true, render: (row) => `${row.kastPercent}%` },
@@ -7101,6 +7104,7 @@ function StatsView({ filters, onFiltersChange, options, overview, stats, mobile 
           </div>
         }
       >
+        {tab==="players" && <RatingNote ru={ru} legacy={matchHistory.some(e=>e.data?.record?.version!=="18.0.0")}/>}
         {notes[tab] && <p className="mb-4 text-sm text-muted">{notes[tab]}</p>}
         {rowsByTab[tab]?.length===0 && <p className="my-4 text-center text-muted">{ru?"Нет данных по выбранным фильтрам":"No data for these filters"}</p>}
         {tab==="lab"?<Lab teams={teams} ru={ru}/>:tab==="context"?<ContextStats entries={matchHistory} map={filters.map} ru={ru}/>:tab==="routes"?<MovementChart entries={matchHistory} mapFilter={filters.map} ru={ru}/>:<StatsDataTable
@@ -7278,7 +7282,8 @@ function ComparePlayersModal({ players, onClose }) {
   );
 }
 
-function ResultsView({ results, mobile = false, onSelectPlayer }) {
+function ResultsView({ results: original, mobile = false, onSelectPlayer }) {
+  const results=useMemo(()=>ratingView(original),[original]);
   const { t,language } = useI18n();
   const [statsMode, setStatsMode] = useState("combined");
   const [resultsMode, setResultsMode] = useState("overview");
@@ -7320,7 +7325,7 @@ function ResultsView({ results, mobile = false, onSelectPlayer }) {
           </div>
         </div>
       </Panel>
-      <Review key={results.id} results={results} ru={language==="ru"}/>
+      <Review key={results.id} results={original} ru={language==="ru"}/>
       <div className="flex justify-end">
         <ResultsModeSwitch mode={resultsMode} onChange={setResultsMode} />
       </div>
@@ -7419,10 +7424,11 @@ function ResultsView({ results, mobile = false, onSelectPlayer }) {
               </div>
             }
           >
+            <RatingNote ru={language==="ru"} legacy={results!==original || !results.players[0]?.ratingTotals}/>
             {statsMode === "combined" ? (
               <StatsTable players={results.players} showTeam onSelectPlayer={onSelectPlayer} />
             ) : (
-              <div className={classNames("grid gap-8", mobile ? "grid-cols-1" : "grid-cols-2")}>
+              <div className="grid grid-cols-1 gap-8">
                 <div className="min-w-0">
                   <div className="mb-3 font-display text-2xl text-text">{results.teamA.name}</div>
                   <StatsTable players={teamAPlayers} onSelectPlayer={onSelectPlayer} />
@@ -7446,24 +7452,16 @@ function ResultsView({ results, mobile = false, onSelectPlayer }) {
 
 function StatsTable({ players, showTeam = false, onSelectPlayer }) {
   const { t } = useI18n();
-  const columns = showTeam
-    ? ["22%", "8%", "13%", "9%", "9%", "10%", "7%", "10%", "6%", "6%"]
-    : ["27%", "15%", "10%", "10%", "11%", "8%", "10%", "5%", "4%"];
-
+  const fields = players.some(p=>p.ratingTotals) ? performanceColumns : [["rating",t("rating")],["kdDiff","K−D"]];
   return (
     <div className="overflow-x-auto">
-      <table className="min-w-full table-fixed text-[13px]">
-        <colgroup>
-          {columns.map((width, index) => (
-            <col key={index} style={{ width }} />
-          ))}
-        </colgroup>
-        <thead className="text-left text-xs uppercase tracking-[0.2em] text-muted">
+      <table className="w-full whitespace-nowrap text-[13px] tabular-nums">
+        <thead className="text-left text-[11px] uppercase tracking-wider text-muted">
           <tr>
-            <th className="px-3 pb-3">{t("player")}</th>
+            <th className="sticky left-0 z-10 bg-card px-3 pb-3">{t("player")}</th>
             {showTeam && <th className="px-3 pb-3">{t("team")}</th>}
             <th className="px-3 pb-3 text-right">K / D / A</th>
-            <th className="px-3 pb-3 text-right">{t("rating")}</th>
+            {fields.map(([key,label])=><th key={key} className="px-2 pb-3 text-right">{label}</th>)}
             <th className="px-3 pb-3 text-right">ADR</th>
             <th className="px-3 pb-3 text-right">KAST%</th>
             <th className="px-3 pb-3 text-right">HS%</th>
@@ -7482,7 +7480,7 @@ function StatsTable({ players, showTeam = false, onSelectPlayer }) {
               )}
               onClick={onSelectPlayer ? () => onSelectPlayer(player.nickname) : undefined}
             >
-              <td className="truncate px-3 py-3 font-display text-xl text-text">
+              <td className="sticky left-0 z-10 bg-card px-3 py-3 font-display text-xl text-text">
                 <span className="inline-flex items-center gap-2">
                   {onSelectPlayer && <span className="text-[10px] uppercase tracking-wider text-muted hover:text-accent">▾</span>}
                   {player.nickname}
@@ -7492,9 +7490,7 @@ function StatsTable({ players, showTeam = false, onSelectPlayer }) {
               <td className="px-3 py-3 text-right numbers">
                 {player.kills}/{player.deaths}/{player.assists}
               </td>
-              <td className="px-3 py-3 text-right numbers" style={{ color: getRatingColor(player.rating) }}>
-                {player.rating}
-              </td>
+              {fields.map(([key])=><td key={key} className="px-2 py-3 text-right"><RatingCell player={player} field={key}/></td>)}
               <td className="px-3 py-3 text-right numbers">{player.adr}</td>
               <td className="px-3 py-3 text-right numbers">{player.kastPercent}%</td>
               <td className="px-3 py-3 text-right numbers">{player.hsPercent}%</td>
@@ -7622,6 +7618,7 @@ function PlayerDetailModal({ playerKey, matchHistory, onClose }) {
     for (const m of matches) {
       const p = m.player;
       agg.teams.add(p.teamTag ?? p.teamName ?? "");
+      agg.ratingTotals=mergeRating(agg.ratingTotals,p.ratingTotals);
       agg.kills += p.kills ?? 0;
       agg.deaths += p.deaths ?? 0;
       agg.assists += p.assists ?? 0;
@@ -7641,21 +7638,7 @@ function PlayerDetailModal({ playerKey, matchHistory, onClose }) {
       const mvp = m.entry?.data?.mvp;
       if (mvp && safeNick(mvp.nickname).toLowerCase() === playerNicknameLower) agg.mvpCount += 1;
     }
-    const rp = Math.max(1, agg.roundsPlayed);
-    const kpr = agg.kills / rp;
-    const dpr = agg.deaths / rp;
-    const adr = agg.damage / rp;
-    const kast = agg.kastRounds / rp;
-    const impact = (2 * kpr + 2.5 * (agg.entriesWon / rp) + agg.openingKills / rp) / 3;
-    const rawRating =
-      (kpr * 0.73 + (0.44 - dpr) * 0.54 + (adr / 100) * 0.38 + kast * 0.16 + impact * 0.1) * 1.08;
-    const sampleWeight = Math.min(1, Math.max(0.14, (rp - 1) / 8));
-    agg.rating = Math.round((1 + (rawRating - 1) * sampleWeight) * 100) / 100;
-    agg.kd = Math.round((agg.kills / Math.max(1, agg.deaths)) * 100) / 100;
-    agg.adr = Math.round(adr * 10) / 10;
-    agg.kastPercent = Math.round(kast * 100);
-    agg.hsPercent = Math.round((agg.headshots / Math.max(1, agg.kills)) * 100);
-    agg.impact = Math.round(impact * 100) / 100;
+    Object.assign(agg,derivePlayerMetrics(agg));
     agg.teamLabel = agg.teams.size === 1 ? [...agg.teams][0] : ([...agg.teams].filter(Boolean).join(", ") || "Multi");
     return agg;
   }, [matches, playerNicknameLower]);
@@ -7708,7 +7691,7 @@ function PlayerDetailModal({ playerKey, matchHistory, onClose }) {
             </div>
           </div>
           <div className="text-right">
-            <div className="text-xs uppercase tracking-[0.2em] text-muted">Career Rating</div>
+            <div className="text-xs uppercase tracking-[0.2em] text-muted">Career Rating {career.ratingTotals?"3.0":""}</div>
             <div className="numbers text-4xl font-bold" style={{ color: getRatingColor(career.rating) }}>
               {career.rating.toFixed(2)}
             </div>
@@ -7744,6 +7727,7 @@ function PlayerDetailModal({ playerKey, matchHistory, onClose }) {
             <div className="space-y-6">
               {/* Core stats grid */}
               <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
+                {performanceColumns.map(([field,label])=><PlayerStatTile key={field} label={label} value={ratingText(career,field)} tone="accent"/>)}
                 <PlayerStatTile label="Kills" value={career.kills} tone="emerald" />
                 <PlayerStatTile label="Deaths" value={career.deaths} tone="red" />
                 <PlayerStatTile label="Assists" value={career.assists} tone="muted" />

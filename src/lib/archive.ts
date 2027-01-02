@@ -1,3 +1,4 @@
+import { mergeRating, ratingMetrics, ratingView, legacyRating } from "./rating3.js";
 import type {
   ArchiveFilters,
   ArchiveOptions,
@@ -14,10 +15,6 @@ import type {
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
-
-function clamp(v: number, min: number, max: number): number {
-  return Math.min(max, Math.max(min, v));
-}
 
 function roundMetric(v: number, digits = 0): number {
   const f = 10 ** digits;
@@ -203,9 +200,7 @@ function derivePlayerMetrics(s: {
   const adr = s.damage / rp;
   const kast = s.kastRounds / rp;
   const impact = (2 * kpr + 2.5 * (s.entriesWon / rp) + s.openingKills / rp) / 3;
-  const rawRating = (kpr * 0.73 + (0.44 - dpr) * 0.54 + (adr / 100) * 0.38 + kast * 0.16 + impact * 0.1) * 1.08;
-  const sampleWeight = clamp((rp - 1) / 8, 0.14, 1);
-  const rating = clamp(1 + (rawRating - 1) * sampleWeight, 0.35, 2.08);
+  const rating = legacyRating(kpr,dpr,adr,kast,impact,rp);
   return {
     kd: roundMetric(s.kills / Math.max(1, s.deaths), 2),
     adr: roundMetric(adr, 1),
@@ -223,11 +218,11 @@ export function aggregatePlayerStats(entries: MatchHistoryEntry[]): AggregatedPl
     kills: number; deaths: number; assists: number; damage: number; headshots: number;
     openingKills: number; entriesWon: number; clutchesWon: number; clutchAttempts: number;
     flashAssists: number; roundsPlayed: number; kastRounds: number; survivedRounds: number;
-    tradedRounds: number; bestRoundKills: number;
+    tradedRounds: number; bestRoundKills: number; ratingTotals?: ReturnType<typeof mergeRating>;
   }>();
 
   for (const e of entries) {
-    for (const p of e.data?.players ?? []) {
+    for (const p of ratingView(e.data)?.players ?? []) {
       const key = `${p.id}::${p.nickname}`;
       if (!players.has(key)) {
         players.set(key, {
@@ -239,6 +234,7 @@ export function aggregatePlayerStats(entries: MatchHistoryEntry[]): AggregatedPl
         });
       }
       const a = players.get(key)!;
+      a.ratingTotals=mergeRating(a.ratingTotals,p.ratingTotals);
       a.seriesPlayed += 1;
       a.role = p.role;
       a.teams.add(p.teamTag ?? p.teamName ?? "");
@@ -268,7 +264,7 @@ export function aggregatePlayerStats(entries: MatchHistoryEntry[]): AggregatedPl
       kills: p.kills, deaths: p.deaths, assists: p.assists, damage: p.damage,
       roundsPlayed: p.roundsPlayed, clutchesWon: p.clutchesWon, clutchAttempts: p.clutchAttempts,
       openingKills: p.openingKills, bestRoundKills: p.bestRoundKills,
-      ...derivePlayerMetrics(p),
+      ...derivePlayerMetrics(p), ...ratingMetrics(p.ratingTotals),
     }))
     .sort((a, b) => b.rating - a.rating || b.kills - a.kills);
 }

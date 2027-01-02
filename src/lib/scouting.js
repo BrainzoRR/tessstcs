@@ -1,3 +1,4 @@
+import { addRound, ratingView } from "./rating3.js";
 import { derivePlayerMetrics } from "./archiveStats.js";
 const list = (n) => (Array.isArray(n) ? n : []);
 const pct = (a, b) => (b ? Math.round((a / b) * 100) + "%" : "—");
@@ -72,7 +73,7 @@ export function scouting(entries, filter = "all") {
     });
   }
   for (const entry of raw) {
-    const d = entry.data;
+    const d = ratingView(entry.data);
     if (filter === "all") {
       const rated = list(d.players)
         .filter((p) => p?.nickname && Number.isFinite(p.rating))
@@ -99,6 +100,7 @@ export function scouting(entries, filter = "all") {
             if (side) groups.push(table(sides, p.nickname, side));
             if (outside) groups.push(table(sides, p.nickname, "Top 5"));
             for (const row of groups) {
+              row.ratingTotals = addRound(row.ratingTotals, r, p);
               row.roundsPlayed++;
               row.kills += p.kills || 0;
               row.deaths += Number(!!p.died);

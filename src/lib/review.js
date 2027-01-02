@@ -1,3 +1,4 @@
+import { addRound, ratingMetrics, roundScore } from "./rating3.js";
 import { slimEntryForSync } from "./archivePayload.js";
 import { mapLayout, distance } from "./navigation.js";
 export const reference = {
@@ -125,26 +126,20 @@ export function performance(entries, map) {
               clutches: 0,
             });
           const row = people.get(k);
+          const score = roundScore(r, p);
+          row.ratingTotals = addRound(row.ratingTotals, r, p);
+          row.swing += (score?.[1] ?? 0) / 10000;
+          row.adjusted += (score?.[2] ?? 0) / 10000;
           row.n++;
           row.live += Number(p.survived || false);
           byId.set(p.id, row);
         }
-        const count = { teamA: 5, teamB: 5 };
-        const odds = (k) => 1 / (1 + Math.exp((count[k === "teamA" ? "teamB" : "teamA"] - count[k]) * 0.81));
         for (const e of r.timeline ?? []) {
-          if (e.fatal && e.victimTeamKey in count) count[e.victimTeamKey]--;
           if (e.clutchAttempt && byId.has(e.actorId)) byId.get(e.actorId).clutches++;
           if (e.kind !== "kill" || !byId.has(e.killerId) || !byId.has(e.victimId)) continue;
           const k = byId.get(e.killerId),
             v = byId.get(e.victimId);
-          const before = odds(e.killerTeamKey);
-          count[e.victimTeamKey]--;
-          const swing = odds(e.killerTeamKey) - before;
-          k.swing += swing;
-          v.swing -= swing;
           k.k++;
-          const eco = r.roundType?.[e.victimTeamKey] === "eco" && r.roundType?.[e.killerTeamKey] !== "eco";
-          k.adjusted += (eco ? 0.56 : 1) * (before < 0.25 ? 1.18 : before > 0.86 ? 0.65 : 1);
           if (e.openingKill) {
             k.opens++;
             k.tries++;
@@ -159,13 +154,7 @@ export function performance(entries, map) {
     .map((p) => ({
       ...p,
       impact: (p.adjusted + 0.45 * p.opens + 0.75 * p.wins) / p.n,
-      rating:
-        0.53 +
-        (0.62 * p.adjusted) / p.n +
-        (0.25 * p.live) / p.n +
-        (0.15 * p.opens) / p.n +
-        (0.18 * p.wins) / p.n +
-        (0.6 * p.swing) / p.n,
+      rating: ratingMetrics(p.ratingTotals).rating ?? null,
     }))
     .sort((a, b) => b.rating - a.rating);
 }
