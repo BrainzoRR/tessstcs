@@ -231,8 +231,14 @@ test("flash assists belong only to the killing side and grenade capacity is four
   const inputs = roundInputs({ role: "Support", utility: 100, gameSense: 95 });
   let credited = 0;
   let losingFlash = 0;
-  for (let index = 0; index < 100; index += 1) {
-    const result = runRound(`flash-${index}`, inputs);
+  // Keep the entire Mirage sample. Include a confirmed flash assist on
+  // Overpass and exercise the same buy on each other available map.
+  const cases = [
+    ...Array.from({ length: 100 }, (_, i) => ["Mirage", i]),
+    ...Object.keys(MAP_ZONES).filter(map => map !== "Mirage").map(map => [map, 27]),
+  ];
+  for (const [map, index] of cases) {
+    const result = runRound(`flash-${index}`, inputs, map);
     const { timeline, startLoadouts } = result.summary;
     const players = [...result.teamAState.players, ...result.teamBState.players];
     const expected = Object.fromEntries(players.map((player) => [player.id, 0]));
@@ -245,6 +251,8 @@ test("flash assists belong only to the killing side and grenade capacity is four
       }
       if (event.kind !== "kill") continue;
       if (event.flashAssistId) {
+        assert.ok(timeline.some(f => f.kind === "flash" && f.actorId === event.flashAssistId &&
+          f.victimId === event.victimId && !f.friendly && f.elapsed <= event.elapsed && event.elapsed <= f.blindUntil));
         assert.ok(result[`${event.killerTeamKey}State`].players.some((player) => player.id === event.flashAssistId));
         expected[event.flashAssistId] += 1;
         credited += 1;
