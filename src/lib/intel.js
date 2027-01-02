@@ -254,6 +254,10 @@ export function face(bot, goal, at) {
 export function canRetake(map, defenders, site, seconds) {
   return defenders.some((b) => {
     const travel = route(map, b.pos, site).length / (0.85 * b.speed);
+    if (b.kitGoal && !b.kitGoal.taken) {
+      const via = route(map, b.pos, b.kitGoal.pos).length + route(map, b.kitGoal.pos, site).length;
+      if (via / (0.85 * b.speed) + 5.25 < seconds) return true;
+    }
     return travel + (b.p.roundLoadout.defuseKit ? 5 : 10) < seconds;
   });
 }

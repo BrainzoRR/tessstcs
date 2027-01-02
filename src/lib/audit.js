@@ -1,6 +1,14 @@
+import { replaySees, canPickUp, obstruction } from "./roundPhysics.js";
 import { reaches } from "./footprint.js";
 import { replayPortals } from "./portals.js";
-import { legacyGeometry, withLegacyGeometry, geometry11, withGeometry11, geometry12, withGeometry12 } from "./geometry.js";
+import {
+  legacyGeometry,
+  withLegacyGeometry,
+  geometry11,
+  withGeometry11,
+  geometry12,
+  withGeometry12,
+} from "./geometry.js";
 import { resolveRay, checkBlindRay } from "./marksmanship.js";
 import { loadGun } from "./gunplay.js";
 import { buildMovement, canSee, positionAt, step } from "./movement.js";
@@ -26,6 +34,17 @@ export function auditRound(round, movement = buildMovement(round)) {
   const areas = round.timeline.filter((e) => e.kind === "smoke");
   const smoke = (at) => areas.filter((e) => activeSmoke(e, at));
   for (const e of round.timeline) {
+    if (e.kind === "hazard") {
+      const victim = byId.get(e.victimId);
+      if (
+        !victim ||
+        (e.fatal && victim.death !== e.elapsed) ||
+        distance(positionAt(victim, e.elapsed), e.victimPositionSeed) > 0.01 ||
+        (e.actorId && byId.get(e.actorId)?.side !== victim.side) ||
+        (e.cause === "c4" && e.elapsed !== round.detonationAt)
+      )
+        log("hazard", e.victimId, e.elapsed);
+    }
     if (e.kind !== "kill") continue;
     const a = byId.get(e.killerId),
       b = byId.get(e.victimId),
@@ -74,7 +93,23 @@ export function auditRound(round, movement = buildMovement(round)) {
       if (!check(at, () => canSee(map, shooter, victim, blind ? [] : smoke(at)))) log("ray", a.id, at);
     }
   }
+  const kits = new Map();
   for (const a of round.actions ?? []) {
+    if (a.kind === "kitDrop") kits.set(a.kitId, a.pos);
+    if (a.kind === "kitPickup" || a.kind === "recoverC4") {
+      const actor = byId.get(a.id);
+      const kit = a.kind === "kitPickup";
+      const pos = kit ? kits.get(a.kitId) : a.pos;
+      if (
+        !actor ||
+        actor.death <= a.at ||
+        (actor.side === "CT") !== kit ||
+        !pos ||
+        !check(a.at, () => canPickUp(map, positionAt(actor, a.at), pos, kit ? 6 : 8))
+      )
+        log("pickup", a.id, a.at);
+      if (kit) kits.delete(a.kitId);
+    }
     if (a.kind === "prefire" && a.ray && a.damage) {
       const victim = byId.get(a.target);
       if (!victim || checkBlindRay(map, a.from, a.to, positionAt(victim, a.at), a.ray) !== a.part)
@@ -84,6 +119,15 @@ export function auditRound(round, movement = buildMovement(round)) {
     const from = byId.get(a.id),
       to = byId.get(a.target);
     const tick = Math.ceil(a.at / step) * step;
+    if (round.rules16 && from && to) {
+      const pos = positionAt(from, tick),
+        target = positionAt(to, tick);
+      if (!replaySees(round, from, pos, target, tick)) log("view", a.id, tick);
+      const mates = tracks
+        .filter((t) => t !== from && t.side === from.side && t.death > tick)
+        .map((t) => ({ p: { alive: true }, pos: positionAt(t, tick) }));
+      if (obstruction(map, { pos }, target, mates)) log("friendly", a.id, tick);
+    }
     if (
       !from ||
       !to ||

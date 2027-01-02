@@ -1,5 +1,5 @@
 import { calloutAt } from "./contacts.js";
-import { distance, mapLayout, point } from "./navigation.js";
+import { distance, mapLayout, point, route } from "./navigation.js";
 
 // Only sightings from the team's own players and audible cues enter this
 // round's notes. Store compact sector summaries between rounds, never paths.
@@ -218,6 +218,16 @@ export function pressOpening(map, squad, carrier, lane, death, at, actions) {
   const support = squad.filter(
     (b) => b.p.alive && !b.assigned && b !== carrier && (b.lane === lane || b.lane === "Mid"),
   );
+  if (
+    carrier.rules &&
+    (carrier.gun.reload ||
+      at < carrier.blindUntil ||
+      route(map, carrier.pos, point(mapLayout(map)[lane][1])).length > 108 ||
+      !support.some(
+        (b) => b !== entry && !b.gun.reload && at >= b.blindUntil && distance(entry.pos, b.pos) < 65,
+      ))
+  )
+    return false;
   if (!support.length || support.every((b) => b.release <= at + 1)) return false;
   for (const b of support) b.release = Math.min(b.release, at + 0.75 + b.rank * 0.25);
   carrier.release = Math.min(carrier.release, at + 2);

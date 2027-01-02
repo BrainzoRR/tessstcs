@@ -216,7 +216,8 @@ test("damage statistics equal actual opponent HP removed, never nominal overkill
     for (const [own, enemy] of [["teamA", "teamB"], ["teamB", "teamA"]]) {
       const stats = result.summary.playerRoundStats[own];
       const hpLost = 500 - sum(result[`${enemy}State`].players.map((player) => player.hp));
-      assert.equal(sum(stats.map((player) => player.damage)), hpLost, `HP mismatch: ${index}/${own}`);
+      const hazards = result.summary.timeline.filter(e=>e.kind==="hazard" && e.victimTeamKey===enemy);
+      assert.equal(sum(stats.map((player) => player.damage)) + sum(hazards.map(e=>e.damage)), hpLost, `HP mismatch: ${index}/${own}`);
       for (const player of result[`${own}State`].players) {
         assert.equal(player.alive, player.hp > 0);
         assert.ok(player.hp >= 0 && player.hp <= 100);
@@ -432,11 +433,11 @@ test("paired contacts, flash targets and trades agree on all maps", () => {
             f.elapsed<=event.elapsed && f.blindUntil>=event.elapsed));
         }
         if (event.traded) {
-          const previous = kills[index - 1];
-          assert.ok(event.elapsed - previous.elapsed <= 5);
-          assert.equal(previous.killerId, event.victimId);
-          assert.equal(previous.killerZone, event.zone);
-          assert.deepEqual([marker.x, marker.y], [markers[index - 1].origin.x, markers[index - 1].origin.y]);
+          const previous = kills.slice(0,index).findLast(k=>k.killerId===event.victimId && k.victimTeamKey===event.killerTeamKey);
+          assert.ok(previous && event.elapsed - previous.elapsed <= 5);
+          assert.equal(previous.victimId,event.tradedPlayerId);
+          const actual=positionAt(tracks.find(t=>t.id===event.victimId),event.elapsed);
+          assert.ok(distance(actual,event.victimPositionSeed)<1e-5);
           trades++;
         }
       }
@@ -559,6 +560,7 @@ test("a clutch improves confidence, slumps are bounded and coaching helps recove
 
 import { replayPortals } from "../src/lib/portals.js";
 import { canSee, advance, order, step } from "../src/lib/movement.js";
+import { replaySees } from "../src/lib/roundPhysics.js";
 import { clearLine, point } from "../src/lib/navigation.js";
 
 test("smoke cuts both directions of a sightline and fire blocks the next step", () => {
@@ -616,12 +618,14 @@ test("close visible opponents stop for combat and every frag has an unobstructed
         && [f.ct,f.t].includes(victim.id));
       assert.ok(burst && burst.from<burst.until);
       assert.ok(distance(a,positionAt(shooter,burst.from))<1e-6);
-      assert.ok(distance(b,positionAt(victim,burst.from))<1e-6);
+      assert.ok(distance(b,kill.victimPositionSeed)<1e-6);
+      if (burst.passive !== victim.id) assert.ok(distance(b,positionAt(victim,burst.from))<1e-6);
     }
     for(let at=0;at<s.endedAt;at+=step) {
       const live=tracks.filter(t=>t.death>at).map(t=>({...t,pos:positionAt(t,at)}));
       for (const a of live.filter(t=>t.side==="T")) for (const b of live.filter(t=>t.side==="CT")) {
         if (distance(a.pos,b.pos)>36 || !visible(a.pos,b.pos,at)) continue;
+        if (!replaySees(s,a,a.pos,b.pos,at) && !replaySees(s,b,b.pos,a.pos,at)) continue;
         contacts++;
         // A second attacker may be holding the same enemy for a trade.
         assert.ok(s.bursts.some(f=>f.from<=at && at<=f.until && (f.ct===b.id || f.t===a.id)),

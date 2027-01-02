@@ -18,7 +18,8 @@ export function spottedBy(map, view, rows, clouds, time, blind) {
         const gap = distance(origin, p);
         return (
           gap <= 158 &&
-          (gap <= 40 || Math.cos(Math.atan2(p.y - origin.y, p.x - origin.x) - yaw) > 0.18) &&
+          ((!observer.rules16 && gap <= 40) ||
+            Math.cos(Math.atan2(p.y - origin.y, p.x - origin.x) - yaw) > 0.18) &&
           canSee(map, origin, p, clouds)
         );
       }),
