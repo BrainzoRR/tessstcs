@@ -146,3 +146,39 @@ export function updateKits(map, cts, kits, at, site, remaining, actions, emit, d
   }
   if (runner) runner.kitGoal = goal;
 }
+
+// Prefer the nearest short path that leads out of the burning area. Avoid
+// switching floors or trying to escape through a wall beside the player.
+export function fireExit(map, bot, area, flames) {
+  const pos = bot.pos;
+  const away = Math.atan2(pos.y - area.pos.y, pos.x - area.pos.x);
+  let cost = Infinity,
+    best;
+  for (const turn of [0, 1, -1, 2, -2, 3, -3, 4]) {
+    const yaw = away + (turn * Math.PI) / 4;
+    const goal = nearestLane(map, {
+      ...pos,
+      x: area.pos.x + ((area.radius + 6) * Math.cos(yaw)) / 500,
+      y: area.pos.y + ((area.radius + 6) * Math.sin(yaw)) / 500,
+    });
+    const d = distance(pos, goal);
+    if (
+      d >= cost ||
+      d > 34 ||
+      !sameGround(map, pos, goal) ||
+      !clearLine(map, pos, goal) ||
+      flames.some((f) => sameGround(map, f.pos, goal) && distance(f.pos, goal) <= f.radius)
+    )
+      continue;
+    const road = route(map, pos, goal);
+    if (
+      road.length > d + 5 ||
+      road.length >= cost ||
+      distance(road.nodes[1] ?? goal, area.pos) < distance(pos, area.pos)
+    )
+      continue;
+    cost = road.length;
+    best = goal;
+  }
+  return best;
+}

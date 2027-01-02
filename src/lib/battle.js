@@ -1,4 +1,12 @@
-import { inView, clearBarrel, canPickUp, explosionDamage, exitTime, updateKits } from "./roundPhysics.js";
+import {
+  fireExit,
+  inView,
+  clearBarrel,
+  canPickUp,
+  explosionDamage,
+  exitTime,
+  updateKits,
+} from "./roundPhysics.js";
 import { spread, reaches, clearSmoke } from "./footprint.js";
 import {
   speculativeAim,
@@ -741,8 +749,16 @@ function battle({
             near(b.pos, e.pos, e.radius) &&
             (!e.cells || reaches(e, b.pos, at)) &&
             canSee(map, e.pos, b.pos, [])
-          )
+          ) {
             injure(e, b, at, 20);
+            if (rules && alive(b) && !(at < b.lift?.end) && !(at < b.baseFor?.end)) {
+              const goal = fireExit(map, b, e, fire);
+              if (goal) {
+                b.escapeFire = { goal, until: Math.min(e.until, at + 1.75), at };
+                actions.push({ kind: "escapeFire", at, id: b.id, aim: goal });
+              }
+            }
+          }
         }
     }
     const attackers = ts.filter(alive),
@@ -763,7 +779,11 @@ function battle({
         if (
           modern?.enhanced &&
           pair.burst &&
-          (t.evade || ct.evade || (modern.live && (t.strafe || ct.strafe)))
+          (t.evade ||
+            ct.evade ||
+            at < t.escapeFire?.until ||
+            at < ct.escapeFire?.until ||
+            (modern.live && (t.strafe || ct.strafe)))
         ) {
           pair.trackUntil = at + step;
           pair.burst = null;
@@ -1441,6 +1461,7 @@ function battle({
       !dropped &&
       !stash &&
       !(at < carrier.coverPlantUntil) &&
+      !(at < carrier.escapeFire?.until) &&
       !(at < carrier.baitUntil) &&
       !carrier.engaged &&
       near(carrier.pos, site, 0.01) &&
@@ -1668,7 +1689,8 @@ function battle({
         actions.push({ kind: "counterPair", id: b.id, to: b.counterBuddy.id, at, aim: b.learned.pos });
       }
       if (modern && b.lead && !plantedAt && !dropped && !saveT) syncEntry(map, b, at, actions);
-      if (advanced && !b.engaged && !b.urgent && (at < b.coverUntil || at < b.baitUntil)) {
+      const escaping = at < b.escapeFire?.until && b !== defusing?.bot;
+      if (advanced && !escaping && !b.engaged && !b.urgent && (at < b.coverUntil || at < b.baitUntil)) {
         hold(b);
         face(b, at < b.coverUntil ? b.coverAim : (attention(b, at)?.pos ?? b.watch), at);
         continue;
@@ -1676,7 +1698,7 @@ function battle({
       if (!b.leg) b.stationarySince ??= at;
       else b.stationarySince = at;
       if (
-        (b.engaged && b.stepOut !== at) ||
+        (b.engaged && b.stepOut !== at && !escaping) ||
         at < b.lift?.end ||
         at < b.baseFor?.end ||
         at < b.freeze ||
@@ -1808,7 +1830,9 @@ function battle({
         at < b.exitAt
       )
         b.exitAt = exitTime(map, b, site, plantedAt + 40);
-      if (rules && plantedAt && (b.ct ? save : at >= b.exitAt)) {
+      if (escaping) {
+        maneuver(map, b, at, "escapeFire-" + b.escapeFire.at, b.escapeFire.goal, 1, false);
+      } else if (rules && plantedAt && (b.ct ? save : at >= b.exitAt)) {
         maneuver(map, b, at, "save", b.start, 0.94, false);
       } else if (!plantedAt && at < b.denyPlant?.until && !b.engaged) {
         maneuver(map, b, at, "denyPlant-" + b.denyPlant.heard, b.denyPlant.goal, 0.93, false);

@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { point } from "../src/lib/navigation.js";
-import { inView, clearBarrel, explosionDamage, updateKits, canPickUp } from "../src/lib/roundPhysics.js";
+import { fireExit, inView, clearBarrel, explosionDamage, updateKits, canPickUp } from "../src/lib/roundPhysics.js";
 import { tradeVictim } from "../src/lib/simulation.js";
 import { spottedBy } from "../src/lib/broadcast.js";
 import { tempo } from "../src/lib/tempo.js";
@@ -102,4 +102,14 @@ test("all maps have empirical matchup baselines and economy-specific calls", () 
     }
     assert.ok(tempo(map, 0.5, 0, "pistol").objective < tempo(map, 0.5, 0, "full").objective);
   }
+});
+
+test("Inferno B offers a short exit from a self-thrown molotov", () => {
+  const pos = { x: 0.5634583347065463, y: 0.26745833470654634, level: "upper" };
+  const area = { pos: point([274, 122]), radius: 16 };
+  const goal = fireExit("Inferno", bot("support", pos), area, [area]);
+  assert.ok(goal);
+  assert.equal(pos.level, goal.level);
+  assert.ok(500 * Math.hypot(goal.x - area.pos.x, goal.y - area.pos.y) > area.radius);
+  assert.ok(500 * Math.hypot(goal.x - pos.x, goal.y - pos.y) < 34);
 });

@@ -2058,7 +2058,11 @@ function simulateRoundInternal(teamAStateInput, teamBStateInput, mapName, econom
         actorId:actor?.id??null, victimId:player.id, victimTeamKey:other.team, victimPositionSeed:other.pos,
         friendly:!!actor && actor!==other, cause, damage, fatal:!player.alive
       });
-      if(!player.alive && cause!=="c4"){maybeClutch(tKey,ctKey);maybeClutch(ctKey,tKey);}
+      if (!player.alive && cause !== "c4") {
+        elapsed = at;
+        maybeClutch(tKey,ctKey);
+        maybeClutch(ctKey,tKey);
+      }
     },
     damage(event,actor,other,at,amount,lastDeath) {
       const player=other.p,thrower=actor.p;

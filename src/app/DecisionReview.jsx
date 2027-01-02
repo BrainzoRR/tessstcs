@@ -13,6 +13,7 @@ export function readLabel(read, ru) {
 }
 
 const groups = {
+  escapeFire: "angle",
   denyPlant: "sound",
   waitForCover: "pair",
   kitDrop: "pair",
@@ -95,6 +96,7 @@ const options = {
   angle: ["Углы", "Angles"],
 };
 const labels = {
+  escapeFire: ["Выходит из огня", "Moves out of fire"],
   denyPlant: ["Проверяет плент по звуку установки", "Checks site on plant sound"],
   waitForCover: ["Ждёт прикрытия для установки", "Waits for cover to plant"],
   kitDrop: ["Потерял набор сапёра", "Dropped defuse kit"],
