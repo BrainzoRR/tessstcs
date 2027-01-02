@@ -1,3 +1,4 @@
+import { mergeRating, ratingMetrics, ratingView } from "./rating3.js";
 // The schedule is a pure projection of completed series. No mutable "next round"
 // pointer, and no partial score can advance a team into a dependent fixture.
 export const formats = ["single", "double", "groups", "swiss"];
@@ -124,11 +125,12 @@ export function schedule(event, history = []) {
           row.diff += diff;
         }
       }
-      for (const p of Array.isArray(d.players) ? d.players : []) {
+      for (const p of Array.isArray(d.players) ? ratingView(d).players : []) {
         if (typeof p?.nickname !== "string" || !Number.isFinite(p.rating)) continue;
         const team = p.teamKey === "teamA" ? a : b;
         const key = JSON.stringify([team, p.nickname]);
         const r = awards.get(key) ?? { team, name: p.nickname, sum: 0, n: 0 };
+        r.ratingTotals = mergeRating(r.ratingTotals, p.ratingTotals);
         r.sum += p.rating;
         r.n++;
         awards.set(key, r);
@@ -143,7 +145,7 @@ export function schedule(event, history = []) {
     state.champion = id;
     state.awards = [...awards.values()]
       .filter((p) => p.n >= 2)
-      .map((p) => ({ ...p, rating: p.sum / p.n }))
+      .map((p) => ({ ...p, rating: ratingMetrics(p.ratingTotals).rating ?? p.sum / p.n }))
       .sort((a, b) => b.rating - a.rating || b.n - a.n)
       .slice(0, 4);
     return state;

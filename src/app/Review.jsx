@@ -86,11 +86,11 @@ export function ContextStats({ entries, map, ru }) {
   const rows = useMemo(() => metrics(entries, map), [entries, map]);
   return (
     <section className="review">
-      <strong>{ru ? "Рейтинг с учётом ситуации" : "Context rating"}</strong>
+      <strong>{ru ? "Рейтинг 3.0 · Влияние" : "Rating 3.0 · Impact"}</strong>
       <small>
         {ru
-          ? "Swing — среднее изменение шансов от фрагов и смертей в п.п. за раунд по числу живых. Фраги против эко весят меньше. Это оценка симулятора."
-          : "Swing estimates round odds from living players. Anti-eco kills carry less weight."}
+          ? "Swing показывает вклад игрока в изменение шансов на победу в процентных пунктах за раунд. Модель учитывает урон, закуп, размены, флешки и бомбу."
+          : "Swing estimates the change in win probability per round in percentage points, including damage, equipment, trades, flashes and bomb events."}
       </small>
       <div className="overflow-auto">
         <table>
@@ -108,7 +108,7 @@ export function ContextStats({ entries, map, ru }) {
               <tr key={p.name}>
                 <td>{p.name}</td>
                 <td>{p.n}</td>
-                <td>{p.rating.toFixed(2)}</td>
+                <td>{p.rating?.toFixed(2) ?? "—"}</td>
                 <td>{p.impact.toFixed(2)}</td>
                 <td>{((p.swing * 100) / p.n).toFixed(1)}</td>
                 <td>{p.k}</td>
@@ -542,7 +542,7 @@ export function Review({ results, ru }) {
         <b>
           {ru ? "Протокол серии" : "Series record"} · v{record.version}
         </b>
-        {[ENGINE,"16.0.0","15.0.0","14.0.0","13.0.0","12.0.0","11.0.0","10.0.0","9.0.0","8.0.0","7.0.0","6.0.0","5.0.0","4.0.0"].includes(record.version) && (
+        {[ENGINE,"17.0.0","16.0.0","15.0.0","14.0.0","13.0.0","12.0.0","11.0.0","10.0.0","9.0.0","8.0.0","7.0.0","6.0.0","5.0.0","4.0.0"].includes(record.version) && (
           <button disabled={busy} onClick={load}>
             {busy
               ? ru
@@ -581,7 +581,7 @@ export function Review({ results, ru }) {
       {results.maps?.length > 0 && results.maps.every((m) =>
         m.rounds?.every((r) => r.playerRoundStats && r.sides && r.timeline)
       ) && <MatchInsights results={results} ru={ru} />}
-      {![ENGINE,"16.0.0","15.0.0","14.0.0","13.0.0","12.0.0","11.0.0","10.0.0","9.0.0","8.0.0","7.0.0","6.0.0","5.0.0","4.0.0"].includes(record.version) && (
+      {![ENGINE,"17.0.0","16.0.0","15.0.0","14.0.0","13.0.0","12.0.0","11.0.0","10.0.0","9.0.0","8.0.0","7.0.0","6.0.0","5.0.0","4.0.0"].includes(record.version) && (
         <p>{ru ? "Для повтора нужна исходная версия движка" : "Original engine version required"}</p>
       )}
       {error && (

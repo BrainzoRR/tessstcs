@@ -5,6 +5,7 @@ import { counterPlayer } from "./matchplay.js";
 import {coachResponse} from "./tactical.js";
 import {legacyGeometry, withLegacyGeometry, geometry11, withGeometry11,geometry12,withGeometry12} from "./geometry.js";
 import { classic } from "./terrain.js";
+import { legacyRating, scoreLiveRound, addRound, ratingMetrics, mergeRating } from "./rating3.js";
 import { recordDuels } from "./roundPlay.js";
 import { counterPlan, ENGINE } from "./preparation.js";
 import {styles, bookOf,combineCalls,adjustPlan,callWeight} from "./playbook.js";
@@ -246,15 +247,13 @@ export function getCompositeColor(value) {
 }
 
 export function getRatingColor(value) {
-  if (value >= 1.15) {
-    return "#4ade80";
-  }
-
-  if (value >= 0.95) {
-    return "#f5a623";
-  }
-
-  return "#e63950";
+  if (value >= 1.5) return "#43f5c2";
+  if (value >= 1.3) return "#4ade80";
+  if (value >= 1.15) return "#81d878";
+  if (value >= 1.05) return "#b4dd93";
+  if (value >= .95) return "#d9e3ed";
+  if (value >= .85) return "#ffc068";
+  return value >= .70 ? "#ff9476" : "#ff657c";
 }
 
 export function formatMoney(value) {
@@ -1107,23 +1106,13 @@ function calculateDerivedStats(stats) {
       2.5 * (stats.entriesWon / roundsPlayed) +
       stats.openingKills / roundsPlayed) /
     3;
-  const rawRating =
-    (kpr * 0.73 +
-      (0.44 - dpr) * 0.54 +
-      (adr / 100) * 0.38 +
-      kast * 0.16 +
-      impact * 0.1) *
-    1.08;
-  const sampleWeight = clamp((roundsPlayed - 1) / 8, 0.14, 1);
-  const stabilizedRating = 1 + (rawRating - 1) * sampleWeight;
-
   return {
     adr: round(adr, 1),
     kastPercent: round(kast * 100, 0),
     hsPercent: round((stats.headshots / Math.max(1, stats.kills)) * 100, 0),
     impact: round(impact, 2),
     rating: round(
-      clamp(stabilizedRating, 0.35, 2.08),
+      legacyRating(kpr,dpr,adr,kast,impact,roundsPlayed),
       2
     ),
   };
@@ -1888,7 +1877,7 @@ export function simulateRound(teamAStateInput, teamBStateInput, mapName, economy
   if(!geometry12 && roundContext.version==="12.0.0") return withGeometry12(()=>simulateRound(teamAStateInput,teamBStateInput,mapName,economy,roundContext));
   if(!geometry11 && roundContext.version==="11.0.0")
     return withGeometry11(()=>simulateRound(teamAStateInput,teamBStateInput,mapName,economy,roundContext));
-  if(!geometry12 && !geometry11 && !legacyGeometry && roundContext.version && ![ENGINE,"16.0.0","15.0.0","14.0.0","13.0.0"].includes(roundContext.version))
+  if(!geometry12 && !geometry11 && !legacyGeometry && roundContext.version && ![ENGINE,"17.0.0","16.0.0","15.0.0","14.0.0","13.0.0"].includes(roundContext.version))
     return withLegacyGeometry(()=>simulateRound(teamAStateInput,teamBStateInput,mapName,economy,roundContext));
   if (hasRandomState()) {
     return simulateRoundInternal(teamAStateInput, teamBStateInput, mapName, economy, roundContext);
@@ -1902,7 +1891,8 @@ export function simulateRound(teamAStateInput, teamBStateInput, mapName, economy
 }
 
 function simulateRoundInternal(teamAStateInput, teamBStateInput, mapName, economy, roundContext) {
-  const fine = !roundContext.version || roundContext.version === ENGINE;
+  const rated = !roundContext.version || roundContext.version === ENGINE;
+  const fine = rated || roundContext.version === "17.0.0";
   const preparedTeamA = prepareTeamForRound(teamAStateInput, roundContext.roundType.teamA, fine);
   const preparedTeamB = prepareTeamForRound(teamBStateInput, roundContext.roundType.teamB, fine);
   const teamStates = {
@@ -2222,6 +2212,24 @@ function simulateRoundInternal(teamAStateInput, teamBStateInput, mapName, econom
     teamA: economy.score.teamA + (winnerKey === "teamA" ? 1 : 0),
     teamB: economy.score.teamB + (winnerKey === "teamB" ? 1 : 0),
   };
+  const playerRoundStats = {
+    teamA: buildRoundPlayerStats("teamA", nextTeamA, roundFlags),
+    teamB: buildRoundPlayerStats("teamB", nextTeamB, roundFlags),
+  };
+  if (rated && modern?.fine) {
+    const frame = {
+      playerRoundStats, timeline, winnerKey, startLoadouts, roundType: roundContext.roundType,
+      sides: { teamA: nextTeamA.side, teamB: nextTeamB.side },
+      clutch: clutchWinner,
+    };
+    scoreLiveRound(frame);
+    for (const [key, state] of [["teamA", nextTeamA], ["teamB", nextTeamB]]) {
+      state.players.forEach(({stats}, i) => {
+        stats.ratingTotals = addRound(stats.ratingTotals, frame, playerRoundStats[key][i]);
+        Object.assign(stats, ratingMetrics(stats.ratingTotals));
+      });
+    }
+  }
   const spectatorLeaders = {
     teamA: highestRatedPlayer(nextTeamA),
     teamB: highestRatedPlayer(nextTeamB),
@@ -2293,10 +2301,7 @@ function simulateRoundInternal(teamAStateInput, teamBStateInput, mapName, econom
         teamA: nextTeamA.side,
         teamB: nextTeamB.side,
       },
-      playerRoundStats: {
-        teamA: buildRoundPlayerStats("teamA", nextTeamA, roundFlags),
-        teamB: buildRoundPlayerStats("teamB", nextTeamB, roundFlags),
-      },
+      playerRoundStats,
       spectatorLeaders: {
         teamA: {
           nickname: spectatorLeaders.teamA.nickname,
@@ -2406,7 +2411,7 @@ function markMapWinner(map, match, winnerKey) {
 export function stepMatch(matchInput) {
   if(!geometry12 && matchInput.record?.version==="12.0.0") return withGeometry12(()=>stepMatch(matchInput));
   if(!geometry11 && matchInput.record?.version==="11.0.0") return withGeometry11(()=>stepMatch(matchInput));
-  if(!geometry12 && !geometry11 && !legacyGeometry && matchInput.record?.version && ![ENGINE,"16.0.0","15.0.0","14.0.0","13.0.0"].includes(matchInput.record.version))
+  if(!geometry12 && !geometry11 && !legacyGeometry && matchInput.record?.version && ![ENGINE,"17.0.0","16.0.0","15.0.0","14.0.0","13.0.0"].includes(matchInput.record.version))
     return withLegacyGeometry(()=>stepMatch(matchInput));
   if (matchInput.status !== "live") return deepClone(matchInput);
   // Old saved live matches acquire a deterministic stream once, without changing
@@ -2581,6 +2586,9 @@ function mergePlayerStats(target, player) {
   return {
     ...merged,
     ...calculateDerivedStats(merged),
+    ...(player.stats.ratingTotals && {
+      ratingTotals: mergeRating(target.ratingTotals, player.stats.ratingTotals),
+    }),
   };
 }
 
@@ -2662,7 +2670,8 @@ export function buildResultsData(matchInput) {
       };
     }
 
-    aggregatedPlayers[aggregateKey] = mergePlayerStats(aggregatedPlayers[aggregateKey], player);
+    const row = mergePlayerStats(aggregatedPlayers[aggregateKey], player);
+    aggregatedPlayers[aggregateKey] = Object.assign(row, ratingMetrics(row.ratingTotals));
   };
 
   playedMaps.forEach((map) => {
